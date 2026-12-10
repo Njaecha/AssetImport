@@ -25,6 +25,19 @@ namespace AssetImport
     {
         private static readonly Dictionary<int, Asset> LoadedObjects = new Dictionary<int, Asset>();
 
+        /// <summary>
+        /// Mesh swaps on studio objects (not characters, those are handled by <see cref="AssetCharaController"/>), keyed by the object's dicKey.
+        /// Renderer paths are relative to the object's guideObject.transformTarget.
+        /// </summary>
+        internal static readonly Dictionary<int, MeshSwapStore> ItemMeshSwaps = new Dictionary<int, MeshSwapStore>();
+
+        internal static MeshSwapStore GetMeshSwaps(int dicKey, bool create = false)
+        {
+            if (ItemMeshSwaps.TryGetValue(dicKey, out MeshSwapStore store)) return store;
+            if (!create) return null;
+            return ItemMeshSwaps[dicKey] = new MeshSwapStore();
+        }
+
         private static readonly ManualLogSource Logger = Main.Logger;
 
         internal string SceneName = "";
@@ -46,7 +59,11 @@ namespace AssetImport
 
         protected override void OnSceneSave()
         {
-            if (!(LoadedObjects.Count > 0))
+            Dictionary<int, List<MeshSwapRecord>> swaps = ItemMeshSwaps
+                .Where(kvp => kvp.Value.Count > 0)
+                .ToDictionary(kvp => kvp.Key, kvp => kvp.Value.Records.ToList());
+
+            if (LoadedObjects.Count == 0 && swaps.Count == 0)
             {
                 SetExtendedData(null);
                 return;
@@ -54,9 +71,14 @@ namespace AssetImport
             PluginData data = new PluginData();
             var assets = LoadedObjects.Values.ToList();
 
+            IEnumerable<string> fileHashes = assets.Select(asset => asset.SourceFile)
+                .Concat(swaps.Values.SelectMany(list => list).Select(swap => swap.MeshHash));
+
             data.data.Add("Version", AssetDataSerializer.CurrentVersion);
-            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(assets.Select(asset => asset.SourceFile))));
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(fileHashes)));
             data.data.Add("Assets", MessagePackSerializer.Serialize(assets));
+            if (swaps.Count > 0)
+                data.data.Add("ItemMeshSwaps", MessagePackSerializer.Serialize(swaps));
 
             SetExtendedData(data);
         }
@@ -73,7 +95,11 @@ namespace AssetImport
         {
             Logger.LogDebug("Scene Load started");
             PluginData data = GetExtendedData();
-            if (operation == SceneOperationKind.Clear || operation == SceneOperationKind.Load) LoadedObjects.Clear();
+            if (operation == SceneOperationKind.Clear || operation == SceneOperationKind.Load)
+            {
+                LoadedObjects.Clear();
+                ItemMeshSwaps.Clear();
+            }
             if (data == null || operation == SceneOperationKind.Clear) return;
 
             byte version = AssetDataSerializer.GetVersion(data);
@@ -84,6 +110,8 @@ namespace AssetImport
                 var filenameToHash = new Dictionary<string, string>();
 
                 if (!AssetDataSerializer.LoadFilesToCache(data, "Files", version, filenameToHash)) return;
+
+                LoadItemMeshSwaps(data, loadedItems);
 
                 List<Asset> assets = AssetDataSerializer.ReadAssets(data, "Assets", version, filenameToHash);
                 if (assets == null) return;
@@ -124,6 +152,35 @@ namespace AssetImport
             ForceKKPEreload();
         }
 
+        /// <summary>
+        /// Reads the item mesh swaps and moves them from the dicKeys they were saved with to the dicKeys of the loaded objects.
+        /// </summary>
+        private void LoadItemMeshSwaps(PluginData data, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
+        {
+            if (!data.data.TryGetValue("ItemMeshSwaps", out object serialized) || serialized == null) return;
+            Dictionary<int, List<MeshSwapRecord>> saved;
+            try
+            {
+                saved = MessagePackSerializer.Deserialize<Dictionary<int, List<MeshSwapRecord>>>((byte[])serialized);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"Could not read item mesh swaps: {ex.Message}");
+                return;
+            }
+
+            foreach (KeyValuePair<int, List<MeshSwapRecord>> entry in saved)
+            {
+                if (!loadedItems.TryGetValue(entry.Key, out ObjectCtrlInfo oci) || oci is OCIChar)
+                {
+                    Logger.LogWarning($"Mesh swaps for object {entry.Key} found no matching loaded object, discarding {entry.Value.Count} swap(s).");
+                    continue;
+                }
+                MeshSwapStore store = GetMeshSwaps(oci.objectInfo.dicKey, true);
+                entry.Value.ForEach(swap => store.AddIfAbsent(swap));
+            }
+        }
+
         private void ForceKKPEreload()
         {
             try
@@ -144,6 +201,7 @@ namespace AssetImport
 
         protected override void OnObjectDeleted(ObjectCtrlInfo oci)
         {
+            if (oci?.objectInfo != null) ItemMeshSwaps.Remove(oci.objectInfo.dicKey);
             if (!(oci is OCIItem item)) return;
             if (LoadedObjects.ContainsKey(item.itemInfo.dicKey))
             {
@@ -156,6 +214,14 @@ namespace AssetImport
             Dictionary<int, ObjectCtrlInfo> sceneObjects = Studio.Studio.Instance.dicObjectCtrl;
             foreach(int id in copiedItems.Keys)
             {
+                // mesh swaps: copy the records to the new object
+                if (!(copiedItems[id] is OCIChar) && sceneObjects.TryGetValue(id, out ObjectCtrlInfo source)
+                    && GetMeshSwaps(source.objectInfo.dicKey) is MeshSwapStore sourceSwaps && sourceSwaps.Count > 0)
+                {
+                    MeshSwapStore copy = GetMeshSwaps(copiedItems[id].objectInfo.dicKey, true);
+                    foreach (MeshSwapRecord swap in sourceSwaps.Records) copy.Set(swap.CloneFor(swap.Owner));
+                }
+
                 if (!(copiedItems[id] is OCIItem)) continue;
                 OCIItem newItem = (OCIItem)copiedItems[id];
                 OCIItem oldItem = (OCIItem)sceneObjects[id];

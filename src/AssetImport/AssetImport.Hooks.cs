@@ -24,6 +24,24 @@ namespace AssetImport
             AssetImport.asc.SceneName = _path.Substring(_path.LastIndexOf("/") + 1, _path.Length - _path.LastIndexOf("/") - 1);
         }
 
+        // clothing events, piggy-backing on MaterialEditor like BlendShapeCreator does
+
+        [HarmonyPostfix, HarmonyPatch(typeof(MaterialEditorCharaController), "ClothingCopiedEvent")] // internal in MaterialEditor
+        private static void MaterialEditorClothingCopiedHook(MaterialEditorCharaController __instance, int copySource, int copyDestination, List<int> copySlots)
+        {
+            __instance?.ChaControl?.gameObject.GetComponent<AssetCharaController>()?.ClothingCopiedEvent(copySource, copyDestination, copySlots);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(MaterialEditorCharaController), "ChangeCustomClothesEvent")] // internal in MaterialEditor
+        private static void MaterialEditorChangeClothesHook(MaterialEditorCharaController __instance, int slot)
+        {
+            if (__instance == null) return;
+            // these flags mean the clothes are being (re)built by a load, not changed by the user
+            if (__instance.CoordinateChanging || __instance.ClothesChanging || __instance.CharacterLoading
+                || __instance.RefreshingTextures || __instance.CustomClothesOverride) return;
+            __instance.ChaControl?.gameObject.GetComponent<AssetCharaController>()?.ClothingChangedEvent(slot);
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(KK_Plugins.MaterialEditor.SceneController), "OnSceneLoad")]
         private static void MaterialEditorSceneLoadHook(SceneOperationKind operation, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
         {

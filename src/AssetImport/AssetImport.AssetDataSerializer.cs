@@ -22,6 +22,25 @@ namespace AssetImport
         internal static bool IsSupportedVersion(byte version) => version == 2 || version == 3;
 
         /// <summary>
+        /// Reads the mesh swap records stored under "MeshSwaps". Older AssetImport versions ignore this key.
+        /// </summary>
+        /// <returns>The records, empty if none were stored.</returns>
+        internal static List<MeshSwapRecord> ReadMeshSwaps(PluginData data, string key = "MeshSwaps")
+        {
+            if (data?.data == null || !data.data.TryGetValue(key, out object serialized) || serialized == null)
+                return new List<MeshSwapRecord>();
+            try
+            {
+                return MessagePackSerializer.Deserialize<List<MeshSwapRecord>>((byte[])serialized) ?? new List<MeshSwapRecord>();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"Could not read mesh swaps: {ex.Message}");
+                return new List<MeshSwapRecord>();
+            }
+        }
+
+        /// <summary>
         /// Collects the cached files (main files and their additional files) referenced by the given source hashes.
         /// </summary>
         internal static List<AssetFile> CollectFiles(IEnumerable<string> sourceHashes)

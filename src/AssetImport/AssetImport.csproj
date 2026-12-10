@@ -168,6 +168,8 @@
     <Compile Include="AssetImport.cs" />
     <Compile Include="AssetImport.Hooks.cs" />
     <Compile Include="AssetImport.Import.cs" />
+    <Compile Include="AssetImport.MeshSwapRecord.cs" />
+    <Compile Include="AssetImport.Owner.cs" />
     <Compile Include="AssetImport.LoadProcess.cs" />
     <Compile Include="AssetImport.SceneController.cs" />
     <Compile Include="AssetImport.TexturePath.cs" />

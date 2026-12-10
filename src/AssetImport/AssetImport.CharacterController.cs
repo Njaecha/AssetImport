@@ -26,6 +26,11 @@ namespace AssetImport
     class AssetCharaController : CharaCustomFunctionController
     {
         private readonly Dictionary<int, Dictionary<int, Asset>> loadedObjects = new Dictionary<int, Dictionary<int, Asset>>();
+
+        /// <summary>
+        /// Renderers on this character whose mesh was swapped through the API.
+        /// </summary>
+        internal readonly MeshSwapStore MeshSwaps = new MeshSwapStore();
         
         private readonly ManualLogSource Logger = Main.Logger;
 
@@ -83,6 +88,7 @@ namespace AssetImport
 
         internal void AccessoryChangeEvent(int slot)
         {
+            MeshSwaps.RemoveAccessory(ChaControl.fileStatus.coordinateType, slot);
             if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) return;
             if (loadedObjects[ChaControl.fileStatus.coordinateType].ContainsKey(slot))
             {
@@ -93,6 +99,7 @@ namespace AssetImport
         internal void AccessoryTransferedEvent(int source, int destination)
         {
             int cSet = ChaControl.fileStatus.coordinateType;
+            StartCoroutine(TransferMeshSwapsDelayed(cSet, source, destination));
             if (!loadedObjects.ContainsKey(cSet)) return;
             Logger.LogDebug("Accessory Transfer Event");
             if (loadedObjects[cSet].ContainsKey(source))
@@ -115,8 +122,18 @@ namespace AssetImport
             }
         }
 
+        private IEnumerator TransferMeshSwapsDelayed(int cSet, int source, int destination)
+        {
+            // wait one frame for the destination accessory to be created, its path is needed
+            yield return null;
+            string sourcePrefix = ChaControl.GetAccessoryComponent(source)?.transform.GetPathFrom(ChaControl.transform);
+            string destinationPrefix = ChaControl.GetAccessoryComponent(destination)?.transform.GetPathFrom(ChaControl.transform);
+            MeshSwaps.TransferAccessory(cSet, source, destination, sourcePrefix, destinationPrefix);
+        }
+
         internal void AccessoryCopiedEvent(int source, int destination, IEnumerable<int> slots)
         {
+            MeshSwaps.CopyAccessories(source, destination, slots.ToList());
             if (!loadedObjects.ContainsKey(source))
             {
                 if (!loadedObjects.ContainsKey(destination)) return;
@@ -154,6 +171,18 @@ namespace AssetImport
             }
         }
 
+        // clothing events (hooked through MaterialEditor, see Hooks)
+
+        internal void ClothingCopiedEvent(int source, int destination, List<int> kinds)
+        {
+            MeshSwaps.CopyClothing(source, destination, kinds);
+        }
+
+        internal void ClothingChangedEvent(int kind)
+        {
+            MeshSwaps.RemoveClothing(ChaControl.fileStatus.coordinateType, kind);
+        }
+
         protected override void OnCardBeingSaved(GameMode currentGameMode)
         {
             PluginData data = new PluginData();
@@ -164,7 +193,12 @@ namespace AssetImport
                 data.data.Add($"Assets{cSet}", MessagePackSerializer.Serialize(loadedObjects[cSet].Values.ToList()));
             }
 
-            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(allAssets.Select(asset => asset.SourceFile))));
+            if (MeshSwaps.Count > 0)
+                data.data.Add("MeshSwaps", MessagePackSerializer.Serialize(MeshSwaps.Records.ToList()));
+
+            IEnumerable<string> fileHashes = allAssets.Select(asset => asset.SourceFile)
+                .Concat(MeshSwaps.Records.Select(swap => swap.MeshHash));
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(fileHashes)));
             data.data.Add("Version", AssetDataSerializer.CurrentVersion);
 
             SetExtendedData(data);
@@ -175,6 +209,7 @@ namespace AssetImport
         {
             Logger.LogDebug($"Character Load Started {ChaControl.fileParam.fullname}");
             loadedObjects.Clear();
+            MeshSwaps.Clear();
             if (currentGameMode == GameMode.Maker)
             {
                 RamCacheUtility.ClearCache();
@@ -191,6 +226,9 @@ namespace AssetImport
 
             // v3 stores all files once for the whole card
             if (version == 3 && !AssetDataSerializer.LoadFilesToCache(data, "Files", version, null)) return;
+
+            foreach (MeshSwapRecord swap in AssetDataSerializer.ReadMeshSwaps(data))
+                MeshSwaps.AddIfAbsent(swap);
 
             for (int cSet = 0; cSet < ChaControl.chaFile.coordinate.Length; cSet++)
             {
@@ -213,14 +251,19 @@ namespace AssetImport
 
         protected override void OnCoordinateBeingSaved(ChaFileCoordinate coordinate)
         {
-            if (!loadedObjects.TryGetValue(ChaControl.fileStatus.coordinateType, out Dictionary<int, Asset> slots)) return;
+            int cSet = ChaControl.fileStatus.coordinateType;
+            var assets = loadedObjects.TryGetValue(cSet, out Dictionary<int, Asset> slots) ? slots.Values.ToList() : new List<Asset>();
+            List<MeshSwapRecord> swaps = MeshSwaps.ForOutfit(cSet);
+            if (assets.Count == 0 && swaps.Count == 0) return;
 
-            var assets = slots.Values.ToList();
+            IEnumerable<string> fileHashes = assets.Select(asset => asset.SourceFile).Concat(swaps.Select(swap => swap.MeshHash));
 
             PluginData data = new PluginData();
             data.data.Add("Version", AssetDataSerializer.CurrentVersion);
-            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(assets.Select(asset => asset.SourceFile))));
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(fileHashes)));
             data.data.Add("Assets", MessagePackSerializer.Serialize(assets));
+            if (swaps.Count > 0)
+                data.data.Add("MeshSwaps", MessagePackSerializer.Serialize(swaps));
 
             SetCoordinateExtendedData(coordinate, data);
             Logger.LogDebug("Set Coordinate Extended data");
@@ -294,30 +337,42 @@ namespace AssetImport
                 }
             }
 
-            // Maker partial coordinate load fix
+            // Maker partial coordinate load: only replace what is actually being loaded
+            bool loadAccessories = true;
+            bool loadClothes = !cMode; // Coordinate Load Option: clothing mesh swaps are left untouched
             if (KKAPI.Maker.MakerAPI.InsideAndLoaded)
             {
-                // return if no new accessories are being loaded
-                if (GameObject.Find("cosFileControl")?.GetComponentInChildren<ChaCustom.CustomFileWindow>()?.tglCoordeLoadAcs.isOn == false) return;
+                ChaCustom.CustomFileWindow fileWindow = GameObject.Find("cosFileControl")?.GetComponentInChildren<ChaCustom.CustomFileWindow>();
+                if (fileWindow?.tglCoordeLoadAcs.isOn == false) loadAccessories = false;
+                if (fileWindow?.tglCoordeLoadClothes.isOn == false) loadClothes = false;
             }
+            if (!loadAccessories && !loadClothes) return;
 
             CoordinateCardNames[cSet] = coordinate.coordinateFileName.Replace(".png", "");
 
             Logger.LogDebug($"Coordinate Load Started {cSet} on {ChaControl.fileParam.fullname}");
-            if (loadedObjects.ContainsKey(cSet) && !cMode)
+
+            // the parts being loaded are overwritten, drop what was on them before
+            if (loadClothes)
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Clothing c && c.OutfitSlot == cSet);
+            if (loadAccessories)
             {
-                loadedObjects.Remove(cSet);
-            }
-            // free slots for loaded accessories while keeping those that should persist
-            else if (loadedObjects.ContainsKey(cSet))
-            {
-                foreach (int slot in cloImportAccessories.Where(slot => loadedObjects[cSet].ContainsKey(slot)))
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Accessory a && a.OutfitSlot == cSet && (!cMode || cloImportAccessories.Contains(a.AccessorySlot)));
+
+                if (loadedObjects.ContainsKey(cSet) && !cMode)
                 {
-                    loadedObjects[cSet].Remove(slot);
+                    loadedObjects.Remove(cSet);
+                }
+                // free slots for loaded accessories while keeping those that should persist
+                else if (loadedObjects.ContainsKey(cSet))
+                {
+                    foreach (int slot in cloImportAccessories.Where(slot => loadedObjects[cSet].ContainsKey(slot)))
+                    {
+                        loadedObjects[cSet].Remove(slot);
+                    }
                 }
             }
 
-            
             PluginData data = null;
             if (cMode) // grab transfer plugindata if exists
             {
@@ -344,7 +399,12 @@ namespace AssetImport
 
                 if (!AssetDataSerializer.LoadFilesToCache(data, "Files", version, filenameToHash)) return;
 
-                List<Asset> assets = AssetDataSerializer.ReadAssets(data, "Assets", version, filenameToHash);
+                // mesh swaps; they may have been saved from a different outfit slot
+                MeshSwaps.AddToOutfit(AssetDataSerializer.ReadMeshSwaps(data).Where(swap =>
+                    swap.Owner is Owner.Clothing && loadClothes
+                    || swap.Owner is Owner.Accessory a && loadAccessories && (!cMode || cloImportAccessories.Contains(a.AccessorySlot))), cSet);
+
+                List<Asset> assets = loadAccessories ? AssetDataSerializer.ReadAssets(data, "Assets", version, filenameToHash) : null;
                 if (assets == null) return;
 
                 foreach (Asset asset in assets)
