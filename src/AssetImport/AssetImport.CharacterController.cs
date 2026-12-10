@@ -495,25 +495,26 @@ namespace AssetImport
         /// Swaps the mesh of one renderer on this character and stores the swap.
         /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
         /// </summary>
-        internal MeshSwapper.ApplyResult SetMeshSwap(Renderer renderer, SerializedMesh mesh, string ownerGuid, byte[] extraData, out MeshSwapRecord record)
+        internal MeshSwapper.ApplyResult SetMeshSwap(Renderer renderer, SerializedMesh mesh, BlendShapeMode blendShapeMode, string ownerGuid, byte[] extraData,
+            out MeshSwapRecord record, out string error)
         {
             record = null;
+            error = null;
             string path = renderer ? renderer.transform.GetPathFrom(ChaControl.transform) : null;
-            if (path == null) return MeshSwapper.ApplyResult.RendererNotFound;
+            if (path == null)
+            {
+                error = "the renderer is not part of this character";
+                return MeshSwapper.ApplyResult.RendererNotFound;
+            }
+
+            if (!MeshSwapper.ValidateBlendShapes(renderer, mesh, blendShapeMode, out error))
+            {
+                Logger.LogWarning($"Mesh swap on {path} rejected: {error}");
+                return MeshSwapper.ApplyResult.BlendShapesMismatch;
+            }
 
             Mesh original = Swapper.GetOriginalMesh(renderer);
             IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
-
-            // body and head meshes: the game drives their blendshapes by index, so they must be kept
-            if (!MeshSwapper.KeepsBlendShapes(original, mesh, out string problem))
-            {
-                if (owner is Owner.ItemOrBodyOrDefault)
-                {
-                    Logger.LogWarning($"Mesh swap on {path} rejected, body/head meshes must keep their blendshapes: {problem}");
-                    return MeshSwapper.ApplyResult.BlendShapesMismatch;
-                }
-                Logger.LogWarning($"Mesh swap on {path}: {problem}. Anything that drives these blendshapes by index will behave differently.");
-            }
 
             record = new MeshSwapRecord
             {
@@ -532,6 +533,7 @@ namespace AssetImport
                 MeshSwapRecord failed = record;
                 MeshSwaps.Remove(r => r == failed);
                 record = null;
+                error = $"the swap could not be applied: {result}";
             }
             return result;
         }

@@ -5,6 +5,22 @@ using UnityEngine;
 namespace AssetImport
 {
     /// <summary>
+    /// What happens to the blendshapes of the renderer whose mesh is swapped.
+    /// </summary>
+    public enum BlendShapeMode
+    {
+        /// <summary>The new mesh has no blendshapes. Not allowed on renderers whose blendshapes the game drives (face expressions).</summary>
+        Drop,
+
+        /// <summary>
+        /// The new mesh carries the renderer's own blendshapes (recomputed for the new vertices), with the same names in the same order
+        /// as the leading block of the renderer's current list, covering at least every shape the game drives.
+        /// Shapes added by other plugins (e.g. BlendshapeCreator, which appends its shapes) must not be included.
+        /// </summary>
+        Preserve
+    }
+
+    /// <summary>
     /// Applies and restores <see cref="MeshSwapRecord"/>s on the renderers of one character or studio object.
     /// Keeps the original mesh, bones and materials of every swapped renderer so the swap can be undone.
     /// </summary>
@@ -59,7 +75,12 @@ namespace AssetImport
             return GetMesh(renderer);
         }
 
-        public bool IsSwapped(Renderer renderer) => renderer && _states.TryGetValue(renderer, out SwapState state) && GetMesh(renderer) == state.Swapped;
+        public bool IsSwapped(Renderer renderer) => renderer && _states.TryGetValue(renderer, out SwapState state) && IsOurs(GetMesh(renderer), state.Swapped);
+
+        /// <summary>
+        /// The stored swap mesh currently applied to the renderer (without anything other plugins added on top), or null if it isn't swapped.
+        /// </summary>
+        public Mesh GetSwapMesh(Renderer renderer) => IsSwapped(renderer) ? _states[renderer].Swapped : null;
 
         /// <summary>
         /// Applies a swap. Idempotent: a renderer that already shows this swap is left alone.
@@ -78,24 +99,16 @@ namespace AssetImport
             if (!(renderer is SkinnedMeshRenderer) && !renderer.GetComponent<MeshFilter>()) return ApplyResult.UnsupportedRenderer;
 
             Mesh current = GetMesh(renderer);
-            SwapState adopted = null;
 
             // already swapped by us?
             if (_states.TryGetValue(renderer, out SwapState existing))
             {
-                if (current == existing.Swapped)
+                // our mesh, or a copy of it with shapes appended (BlendshapeCreator) or untouched (BustNormal.Init): still our swap
+                if (IsOurs(current, existing.Swapped))
                 {
                     if (existing.Hash == record.MeshHash) return ApplyResult.AlreadyApplied;
                     Restore(renderer);
                     current = GetMesh(renderer);
-                }
-                else if (IsCopyOf(current, existing.Swapped))
-                {
-                    // someone instantiated our mesh and put the copy on the renderer (BustNormal.Init does this);
-                    // it is still our swap, keep the original from before and swap again with a fresh instance
-                    Object.Destroy(existing.Swapped);
-                    _states.Remove(renderer);
-                    adopted = existing;
                 }
                 else
                 {
@@ -105,7 +118,7 @@ namespace AssetImport
                 }
             }
 
-            Mesh original = adopted != null ? adopted.Original : current;
+            Mesh original = current;
             if (record.Original != null && !record.Original.Matches(original)) return ApplyResult.FingerprintMismatch;
 
             SerializedMesh data = SerializedMesh.FromCache(record.MeshHash);
@@ -114,7 +127,7 @@ namespace AssetImport
             var state = new SwapState
             {
                 Original = original,
-                OriginalMaterials = adopted != null ? adopted.OriginalMaterials : renderer.sharedMaterials,
+                OriginalMaterials = renderer.sharedMaterials,
                 Hash = record.MeshHash
             };
 
@@ -122,8 +135,8 @@ namespace AssetImport
             Transform[] newBones = null;
             if (renderer is SkinnedMeshRenderer smr)
             {
-                state.OriginalBones = adopted != null ? adopted.OriginalBones : smr.bones;
-                state.OriginalRootBone = adopted != null ? adopted.OriginalRootBone : smr.rootBone;
+                state.OriginalBones = smr.bones;
+                state.OriginalRootBone = smr.rootBone;
                 if (data.BoneNames != null)
                 {
                     Dictionary<string, Transform> available = BoneLookup(state.OriginalBones, state.OriginalRootBone);
@@ -187,8 +200,7 @@ namespace AssetImport
             _states.Remove(renderer);
 
             // only put things back if nobody replaced our mesh in the meantime (a copy of it still counts as ours)
-            Mesh current = GetMesh(renderer);
-            if (current == state.Swapped || IsCopyOf(current, state.Swapped))
+            if (IsOurs(GetMesh(renderer), state.Swapped))
             {
                 if (renderer is SkinnedMeshRenderer smr)
                 {
@@ -248,42 +260,103 @@ namespace AssetImport
         }
 
         /// <summary>
-        /// Whether <paramref name="candidate"/> looks like an Instantiate() copy of <paramref name="mesh"/>.
+        /// Whether <paramref name="candidate"/> is our swapped mesh or derived from it: an Instantiate() copy (BustNormal.Init)
+        /// or a copy with blendshapes appended (BlendshapeCreator clones the mesh and appends its shapes).
         /// </summary>
-        private static bool IsCopyOf(Mesh candidate, Mesh mesh)
+        private static bool IsOurs(Mesh candidate, Mesh swapped)
         {
-            return candidate && mesh && candidate != mesh
-                   && candidate.vertexCount == mesh.vertexCount
-                   && candidate.subMeshCount == mesh.subMeshCount
-                   && candidate.blendShapeCount == mesh.blendShapeCount
-                   && candidate.name.Replace("(Clone)", "").Trim() == mesh.name.Replace("(Clone)", "").Trim();
+            if (!candidate || !swapped) return false;
+            if (candidate == swapped) return true;
+            if (candidate.vertexCount != swapped.vertexCount || candidate.subMeshCount != swapped.subMeshCount) return false;
+            if (candidate.blendShapeCount < swapped.blendShapeCount) return false;
+            for (int i = 0; i < swapped.blendShapeCount; i++)
+                if (candidate.GetBlendShapeName(i) != swapped.GetBlendShapeName(i)) return false;
+            return true;
         }
 
         /// <summary>
-        /// Whether <paramref name="replacement"/> keeps all blendshapes of <paramref name="original"/> by name at the same indices.
-        /// The game drives face/body expressions by blendshape index (FBSTargetInfo.PtnSet), so body and head swaps must keep them.
-        /// Additional blendshapes after the original ones are allowed.
+        /// Checks the blendshapes of a new mesh against the renderer it is meant for.
+        /// The renderer's own shapes are always a leading block of its current list (other plugins append theirs).
         /// </summary>
-        public static bool KeepsBlendShapes(Mesh original, SerializedMesh replacement, out string problem)
+        /// <param name="renderer">Target renderer, in its current state.</param>
+        /// <param name="replacement">The new mesh.</param>
+        /// <param name="mode">See <see cref="BlendShapeMode"/>.</param>
+        /// <param name="problem">Why the mesh is not acceptable.</param>
+        public static bool ValidateBlendShapes(Renderer renderer, SerializedMesh replacement, BlendShapeMode mode, out string problem)
         {
             problem = null;
-            if (!original) return true;
-            int count = original.blendShapeCount;
-            if (replacement.BlendShapes.Count < count)
+            Mesh current = GetMesh(renderer);
+            int currentCount = current ? current.blendShapeCount : 0;
+            int newCount = replacement.BlendShapes.Count;
+            int required = GameDrivenBlendShapeCount(renderer);
+
+            switch (mode)
             {
-                problem = $"original has {count} blendshapes, replacement only {replacement.BlendShapes.Count}";
-                return false;
-            }
-            for (int i = 0; i < count; i++)
-            {
-                string name = original.GetBlendShapeName(i);
-                if (replacement.BlendShapes[i].Name != name)
-                {
-                    problem = $"blendshape {i} is '{replacement.BlendShapes[i].Name}' but the original has '{name}' there";
+                case BlendShapeMode.Drop:
+                    if (newCount > 0)
+                    {
+                        problem = $"mode is Drop but the new mesh has {newCount} blendshapes";
+                        return false;
+                    }
+                    if (required > 0)
+                    {
+                        problem = $"the game drives the first {required} blendshapes of this renderer (face expressions), they cannot be dropped";
+                        return false;
+                    }
+                    return true;
+
+                case BlendShapeMode.Preserve:
+                    if (newCount < required)
+                    {
+                        problem = $"the game drives the first {required} blendshapes of this renderer (face expressions), the new mesh only has {newCount}";
+                        return false;
+                    }
+                    if (newCount > currentCount)
+                    {
+                        problem = $"the new mesh has {newCount} blendshapes, the renderer only {currentCount}; Preserve cannot add shapes";
+                        return false;
+                    }
+                    for (int i = 0; i < newCount; i++)
+                    {
+                        string expected = current.GetBlendShapeName(i);
+                        if (replacement.BlendShapes[i].Name != expected)
+                        {
+                            problem = $"blendshape {i} of the new mesh is '{replacement.BlendShapes[i].Name}', the renderer has '{expected}' there";
+                            return false;
+                        }
+                    }
+                    return true;
+
+                default:
+                    problem = $"unknown mode {mode}";
                     return false;
+            }
+        }
+
+        /// <summary>
+        /// How many leading blendshapes of the renderer the game drives by index: the face blendshape controllers
+        /// (eyebrows, eyes, mouth) address shapes through FBSTargetInfo.PtnSet (Close/Open indices, -1 = none).
+        /// 0 if the renderer is not driven.
+        /// </summary>
+        public static int GameDrivenBlendShapeCount(Renderer renderer)
+        {
+            if (!renderer) return 0;
+            ChaControl chaCtrl = renderer.GetComponentInParent<ChaControl>();
+            FaceBlendShape fbs = chaCtrl ? chaCtrl.fbsCtrl : null;
+            if (!fbs) return 0;
+
+            int highest = -1;
+            foreach (FBSBase ctrl in new FBSBase[] { fbs.EyebrowCtrl, fbs.EyesCtrl, fbs.MouthCtrl })
+            {
+                if (ctrl?.FBSTarget == null) continue;
+                foreach (FBSTargetInfo target in ctrl.FBSTarget)
+                {
+                    if (target?.PtnSet == null || target.ObjTarget != renderer.gameObject) continue;
+                    foreach (FBSTargetInfo.CloseOpen ptn in target.PtnSet)
+                        highest = Mathf.Max(highest, ptn.Close, ptn.Open);
                 }
             }
-            return true;
+            return highest + 1;
         }
 
         /// <summary>

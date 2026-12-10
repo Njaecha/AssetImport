@@ -76,13 +76,25 @@ namespace AssetImport
         /// Swaps the mesh of one renderer on a studio object and stores the swap.
         /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
         /// </summary>
-        internal static MeshSwapper.ApplyResult SetMeshSwap(ObjectCtrlInfo oci, Renderer renderer, SerializedMesh mesh, string ownerGuid, byte[] extraData, out MeshSwapRecord record)
+        internal static MeshSwapper.ApplyResult SetMeshSwap(ObjectCtrlInfo oci, Renderer renderer, SerializedMesh mesh, BlendShapeMode blendShapeMode, string ownerGuid, byte[] extraData,
+            out MeshSwapRecord record, out string error)
         {
             record = null;
+            error = null;
             int dicKey = oci.objectInfo.dicKey;
             MeshSwapper swapper = GetSwapper(dicKey);
             string path = swapper != null && renderer ? renderer.transform.GetPathFrom(swapper.Root) : null;
-            if (path == null) return MeshSwapper.ApplyResult.RendererNotFound;
+            if (path == null)
+            {
+                error = "the renderer is not part of this studio object";
+                return MeshSwapper.ApplyResult.RendererNotFound;
+            }
+
+            if (!MeshSwapper.ValidateBlendShapes(renderer, mesh, blendShapeMode, out error))
+            {
+                Logger.LogWarning($"Mesh swap on {path} rejected: {error}");
+                return MeshSwapper.ApplyResult.BlendShapesMismatch;
+            }
 
             Mesh original = swapper.GetOriginalMesh(renderer);
             record = new MeshSwapRecord
@@ -103,6 +115,7 @@ namespace AssetImport
                 MeshSwapRecord failed = record;
                 store.Remove(r => r == failed);
                 record = null;
+                error = $"the swap could not be applied: {result}";
             }
             return result;
         }
