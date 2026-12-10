@@ -567,10 +567,17 @@ namespace AssetImport
         /// Reapplies the swaps below a part of the character that was just rebuilt or had its mesh replaced
         /// (body after the game or UncensorSelector, head after a head change, top/bra after BustNormal setup).
         /// </summary>
-        internal void ApplyMeshSwapsBelow(Transform parent)
+        internal void ApplyMeshSwapsBelow(Transform parent, int delayFrames = 0)
         {
             if (MeshSwaps.Count == 0 || !parent) return;
-            Swapper.ApplyBelow(MeshSwaps.Records, parent);
+            if (delayFrames <= 0) Swapper.ApplyBelow(MeshSwaps.Records, parent);
+            else StartCoroutine(ApplyMeshSwapsBelowDelayed(parent, delayFrames));
+        }
+
+        private IEnumerator ApplyMeshSwapsBelowDelayed(Transform parent, int delayFrames)
+        {
+            for (int i = 0; i < delayFrames; i++) yield return null;
+            if (parent) Swapper.ApplyBelow(MeshSwaps.Records, parent);
         }
 
         internal void LoadData()

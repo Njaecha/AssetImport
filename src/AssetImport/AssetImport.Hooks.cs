@@ -29,13 +29,15 @@ namespace AssetImport
 
         /// <summary>
         /// BustNormal.Init is called by the game (body, top, bra) and by UncensorSelector (body) once that mesh is final.
-        /// It also replaces the renderer's mesh with a copy. Swaps below it are applied again, so they always win over the uncensor.
+        /// Swaps below it are applied again, so they always win over the uncensor.
         /// </summary>
         [HarmonyPostfix, HarmonyPatch(typeof(BustNormal), nameof(BustNormal.Init))]
         private static void BustNormalInitHook(GameObject objTarg)
         {
             if (!objTarg) return;
-            objTarg.GetComponentInParent<ChaControl>()?.GetComponent<AssetCharaController>()?.ApplyMeshSwapsBelow(objTarg.transform);
+            // delayed: UncensorSelector checks the body mesh for UV corruption one frame after swapping it and
+            // would "repair" ours with its UVs (wrong size). Remove the delay once UncensorSelector only checks its own mesh.
+            objTarg.GetComponentInParent<ChaControl>()?.GetComponent<AssetCharaController>()?.ApplyMeshSwapsBelow(objTarg.transform, 2);
         }
 
         /// <summary>
@@ -60,7 +62,7 @@ namespace AssetImport
         [HarmonyPrefix, HarmonyPatch(typeof(MaterialEditorCharaController), "ChangeCustomClothesEvent")] // internal in MaterialEditor
         private static void MaterialEditorChangeClothesHook(MaterialEditorCharaController __instance, int slot)
         {
-            if (__instance == null || !MakerAPI.InsideAndLoaded) return;
+            if (!__instance || !MakerAPI.InsideAndLoaded) return;
             if (__instance.CoordinateChanging || __instance.ClothesChanging || __instance.CharacterLoading
                 || __instance.RefreshingTextures || __instance.CustomClothesOverride) return;
             if (new System.Diagnostics.StackTrace().ToString().Contains("KoiClothesOverlayController")) return;

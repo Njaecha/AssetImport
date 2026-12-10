@@ -74,6 +74,10 @@
     <Reference Include="KKS_MaterialEditor">
       <HintPath>..\Custom Dependencies\KKS_MaterialEditor.dll</HintPath>
     </Reference>
+    <Reference Include="KKS_UncensorSelector">
+      <HintPath>..\Custom Dependencies\KKS_UncensorSelector.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="LitJSON, Version=0.19.0.0, Culture=neutral, processorArchitecture=MSIL">
       <HintPath>..\packages\LitJson.0.19.0\lib\net45\LitJSON.dll</HintPath>
     </Reference>

@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Text;
+using BepInEx.Bootstrap;
 using MessagePack;
 using UnityEngine;
 
@@ -15,6 +17,7 @@ namespace AssetImport
     [Union(2, typeof(Owner.Clothing))]
     [Union(3, typeof(Owner.Accessory))]
     [Union(4, typeof(Owner.Head))]
+    [Union(5, typeof(Owner.Body))]
     public interface IOwner { }
 
     public static class Owner
@@ -26,7 +29,7 @@ namespace AssetImport
         public class Unknown : IOwner { }
 
         /// <summary>
-        /// Belongs to the whole studio item or to the character itself (body, hair). Not tied to an outfit slot.
+        /// Belongs to the whole studio item or to the character itself (hair). Not tied to an outfit slot.
         /// </summary>
         [MessagePackObject]
         public class ItemOrBodyOrDefault : IOwner { }
@@ -83,6 +86,23 @@ namespace AssetImport
                 HeadKey = headKey;
             }
         }
+
+        /// <summary>
+        /// Belongs to the character's body for a specific uncensor (renderers below ChaControl.objBody); only active while that uncensor is worn.
+        /// </summary>
+        [MessagePackObject]
+        public class Body : IOwner
+        {
+            /// <summary>UncensorSelector body GUID, or "vanilla" without UncensorSelector.</summary>
+            [Key(0)] public string UncensorKey;
+
+            public Body() { } // for MessagePack
+
+            public Body(string uncensorKey)
+            {
+                UncensorKey = uncensorKey;
+            }
+        }
     }
 
     /// <summary>
@@ -107,6 +127,8 @@ namespace AssetImport
 
             if (!c || c is ChaControl)
             {
+                if (chaCtrl.objBody && rendererTransform.IsChildOf(chaCtrl.objBody.transform))
+                    return new Owner.Body(GetUncensorKey(chaCtrl));
                 if (chaCtrl.objHead && rendererTransform.IsChildOf(chaCtrl.objHead.transform))
                     return new Owner.Head(GetHeadKey(chaCtrl));
                 return new Owner.ItemOrBodyOrDefault();
@@ -158,6 +180,7 @@ namespace AssetImport
                 case Owner.Accessory accessory: return new Owner.Accessory(accessory.AccessorySlot, outfitSlot);
                 case Owner.ItemOrBodyOrDefault _: return new Owner.ItemOrBodyOrDefault();
                 case Owner.Head head: return new Owner.Head(head.HeadKey);
+                case Owner.Body body: return new Owner.Body(body.UncensorKey);
                 default: return new Owner.Unknown();
             }
         }
@@ -170,6 +193,7 @@ namespace AssetImport
         {
             ChaControl chaCtrl = root.GetComponent<ChaControl>();
             if (owner is Owner.Head head) return !chaCtrl || GetHeadKey(chaCtrl) == head.HeadKey;
+            if (owner is Owner.Body body) return !chaCtrl || GetUncensorKey(chaCtrl) == body.UncensorKey;
             int? outfitSlot = GetOutfitSlot(owner);
             if (outfitSlot == null || !chaCtrl) return true;
             return chaCtrl.fileStatus.coordinateType == outfitSlot.Value;
@@ -194,6 +218,8 @@ namespace AssetImport
                     return accessoryA.OutfitSlot == accessoryB.OutfitSlot && accessoryA.AccessorySlot == accessoryB.AccessorySlot;
                 case Owner.Head headA:
                     return headA.HeadKey == ((Owner.Head)b).HeadKey;
+                case Owner.Body bodyA:
+                    return bodyA.UncensorKey == ((Owner.Body)b).UncensorKey;
                 default:
                     // ItemOrBodyOrDefault and Unknown carry no data
                     return true;
@@ -210,6 +236,7 @@ namespace AssetImport
                 case Owner.Clothing clothing: return $"outfit {clothing.OutfitSlot}, {clothing.ClothesKind}";
                 case Owner.Accessory accessory: return $"outfit {accessory.OutfitSlot}, acc slot {accessory.AccessorySlot}";
                 case Owner.Head head: return $"head {head.HeadKey}";
+                case Owner.Body body: return $"body {body.UncensorKey}";
                 case Owner.ItemOrBodyOrDefault _: return "body/item";
                 case Owner.Unknown _: return "not yet resolved";
                 default: return "unknown";
@@ -240,6 +267,23 @@ namespace AssetImport
             ListInfoBase info = chaCtrl ? chaCtrl.infoHead : null;
             if (info == null) return null;
             return info.GetInfo(ChaListDefine.KeyType.MainAB) + "|" + info.GetInfo(ChaListDefine.KeyType.MainData);
+        }
+
+        /// <summary>
+        /// Identifies the uncensor body the character currently uses: UncensorSelector's body GUID, "vanilla" without UncensorSelector.
+        /// </summary>
+        public static string GetUncensorKey(ChaControl chaCtrl)
+        {
+            if (!chaCtrl || !Chainloader.PluginInfos.ContainsKey(KK_Plugins.UncensorSelector.GUID)) return "vanilla";
+            return GetUncensorSelectorBodyGuid(chaCtrl) ?? "vanilla";
+        }
+
+        // separate method so the UncensorSelector assembly is only touched when it is installed
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string GetUncensorSelectorBodyGuid(ChaControl chaCtrl)
+        {
+            var controller = chaCtrl.GetComponent<KK_Plugins.UncensorSelector.UncensorSelectorController>();
+            return controller ? controller.BodyData?.BodyGUID : null;
         }
 
         private static Component GetRelevantComponentInParent(Transform t)
