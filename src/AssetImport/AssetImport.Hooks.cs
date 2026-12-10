@@ -56,13 +56,14 @@ namespace AssetImport
             __instance?.ChaControl?.gameObject.GetComponent<AssetCharaController>()?.ClothingCopiedEvent(copySource, copyDestination, copySlots);
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(MaterialEditorCharaController), "ChangeCustomClothesEvent")] // internal in MaterialEditor
+        // Prefix: ME sets ClothesChanging itself, a postfix would always see it set. Same conditions as ME uses to detect a user change.
+        [HarmonyPrefix, HarmonyPatch(typeof(MaterialEditorCharaController), "ChangeCustomClothesEvent")] // internal in MaterialEditor
         private static void MaterialEditorChangeClothesHook(MaterialEditorCharaController __instance, int slot)
         {
-            if (__instance == null) return;
-            // these flags mean the clothes are being (re)built by a load, not changed by the user
+            if (__instance == null || !MakerAPI.InsideAndLoaded) return;
             if (__instance.CoordinateChanging || __instance.ClothesChanging || __instance.CharacterLoading
                 || __instance.RefreshingTextures || __instance.CustomClothesOverride) return;
+            if (new System.Diagnostics.StackTrace().ToString().Contains("KoiClothesOverlayController")) return;
             __instance.ChaControl?.gameObject.GetComponent<AssetCharaController>()?.ClothingChangedEvent(slot);
         }
 

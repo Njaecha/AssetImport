@@ -488,6 +488,7 @@ namespace AssetImport
                         break;
                     case MeshSwapper.ApplyResult.AlreadyApplied:
                     case MeshSwapper.ApplyResult.InactiveOwner:
+                    case MeshSwapper.ApplyResult.RendererNotFound: // that part isn't there (yet)
                         break;
                     default:
                         Logger.LogWarning($"Mesh swap {swap} not applied: {result}");
