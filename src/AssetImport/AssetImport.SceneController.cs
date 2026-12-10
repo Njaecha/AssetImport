@@ -38,7 +38,13 @@ namespace AssetImport
             if (ItemMeshSwaps.TryGetValue(dicKey, out MeshSwapStore store)) return store;
             if (!create) return null;
             store = ItemMeshSwaps[dicKey] = new MeshSwapStore();
-            store.RecordRemoved += record => GetSwapper(dicKey)?.Restore(record);
+            store.RecordRemoved += record =>
+            {
+                MeshSwapper swapper = GetSwapper(dicKey);
+                Renderer renderer = swapper?.FindRenderer(record);
+                swapper?.Restore(record);
+                MeshSwapApi.RaiseRemoved(swapper?.Context, renderer, record);
+            };
             return store;
         }
 
@@ -52,7 +58,7 @@ namespace AssetImport
             if (!root) return null;
             if (ItemSwappers.TryGetValue(dicKey, out MeshSwapper swapper) && swapper.Root == root) return swapper;
             swapper?.Reset();
-            return ItemSwappers[dicKey] = new MeshSwapper(root);
+            return ItemSwappers[dicKey] = new MeshSwapper(root, oci);
         }
 
         /// <summary>

@@ -66,12 +66,17 @@ namespace AssetImport
         private readonly Transform _root;
 
         /// <param name="root">Transform renderer paths are relative to (ChaControl / studio object's transformTarget).</param>
-        public MeshSwapper(Transform root)
+        /// <param name="context">The ChaControl or studio ObjectCtrlInfo this swapper belongs to, passed on in API events.</param>
+        public MeshSwapper(Transform root, object context)
         {
             _root = root;
+            Context = context;
         }
 
         public Transform Root => _root;
+
+        /// <summary>The ChaControl or studio ObjectCtrlInfo this swapper belongs to.</summary>
+        public object Context { get; }
 
         public Renderer FindRenderer(MeshSwapRecord record)
         {
@@ -104,8 +109,28 @@ namespace AssetImport
 
         /// <summary>
         /// Applies a swap. Idempotent: a renderer that already shows this swap (or another plugin's copy of it) is left alone.
+        /// Raises <see cref="MeshSwapApi.MeshSwapApplied"/> / <see cref="MeshSwapApi.MeshSwapSkipped"/>.
         /// </summary>
         public ApplyResult Apply(MeshSwapRecord record)
+        {
+            ApplyResult result = ApplyInternal(record);
+            switch (result)
+            {
+                case ApplyResult.Applied:
+                    MeshSwapApi.RaiseApplied(Context, FindRenderer(record), record, result);
+                    break;
+                case ApplyResult.AlreadyApplied:
+                case ApplyResult.InactiveOutfit:
+                case ApplyResult.RendererNotFound: // part not loaded (yet); not worth an event
+                    break;
+                default:
+                    MeshSwapApi.RaiseSkipped(Context, FindRenderer(record), record, result);
+                    break;
+            }
+            return result;
+        }
+
+        private ApplyResult ApplyInternal(MeshSwapRecord record)
         {
             PruneDestroyed();
 

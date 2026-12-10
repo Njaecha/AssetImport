@@ -49,6 +49,9 @@ namespace AssetImport
             dumpAssets = Config.Bind("Backend", "Dump Assets", false, "Dumps assets to /UserData/AssetImport/ when loading a card with assets.");
 
             UI = this.GetOrAddComponent<AssetUI>();
+#if DEBUG
+            MeshSwapDebug.Init(this);
+#endif
 
             // custom controllers and hooks
             Harmony harmony = Harmony.CreateAndPatchAll(typeof(Hooks), null);

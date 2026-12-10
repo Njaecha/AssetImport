@@ -42,9 +42,14 @@ namespace AssetImport
             get
             {
                 if (_swapper != null) return _swapper;
-                _swapper = new MeshSwapper(ChaControl.transform);
+                _swapper = new MeshSwapper(ChaControl.transform, ChaControl);
                 // whenever a record goes away (replaced, item changed, outfit overwritten), undo it on the renderer
-                MeshSwaps.RecordRemoved += record => _swapper.Restore(record);
+                MeshSwaps.RecordRemoved += record =>
+                {
+                    Renderer renderer = _swapper.FindRenderer(record);
+                    _swapper.Restore(record);
+                    MeshSwapApi.RaiseRemoved(ChaControl, renderer, record);
+                };
                 return _swapper;
             }
         }
