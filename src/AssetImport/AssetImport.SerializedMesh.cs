@@ -10,64 +10,59 @@ namespace AssetImport
 {
     /// <summary>
     /// A Unity <see cref="Mesh"/> (plus the bone names of its renderer) in a form that can be stored in cards and scenes.
-    /// Stored LZ4-compressed in the RAM cache / Files list, referenced by hash from <see cref="MeshSwapRecord.MeshHash"/>.
+    /// Stored as <see cref="PackedMesh"/> (LZ4) in the RAM cache / Files list, referenced by hash from <see cref="MeshSwapRecord.MeshHash"/>.
     /// Blendshape deltas are stored sparsely (only vertices that move).
     /// </summary>
-    [MessagePackObject]
     public class SerializedMesh
     {
         internal const string FileExtension = ".aimesh";
 
-        [Key(0)] public string Name;
-        [Key(1)] public bool IndexFormat32;
-        [Key(2)] public float[] Vertices;  // xyz
-        [Key(3)] public float[] Normals;   // xyz or null
-        [Key(4)] public float[] Tangents;  // xyzw or null
-        [Key(5)] public float[] Colors;    // rgba or null
-        [Key(6)] public List<UvChannel> Uvs = new List<UvChannel>();
-        [Key(7)] public List<SubMesh> SubMeshes = new List<SubMesh>();
-        [Key(8)] public float[] Bindposes; // 16 per bone, column-major, or null
-        [Key(9)] public byte[] BonesPerVertex; // or null
-        [Key(10)] public int[] BoneWeightIndices;
-        [Key(11)] public float[] BoneWeightValues;
-        [Key(12)] public string[] BoneNames; // bone names of the renderer, matching the bindposes; or null
-        [Key(13)] public string RootBoneName;
-        [Key(14)] public List<BlendShape> BlendShapes = new List<BlendShape>();
-        [Key(15)] public float[] Bounds; // center xyz, size xyz
+        public string Name;
+        public bool IndexFormat32;
+        public float[] Vertices;  // xyz
+        public float[] Normals;   // xyz or null
+        public float[] Tangents;  // xyzw or null
+        public float[] Colors;    // rgba or null
+        public List<UvChannel> Uvs = new List<UvChannel>();
+        public List<SubMesh> SubMeshes = new List<SubMesh>();
+        public float[] Bindposes; // 16 per bone, column-major, or null
+        public byte[] BonesPerVertex; // or null
+        public int[] BoneWeightIndices;
+        public float[] BoneWeightValues;
+        public string[] BoneNames; // bone names of the renderer, matching the bindposes; or null
+        public string RootBoneName;
+        public List<BlendShape> BlendShapes = new List<BlendShape>();
+        public float[] Bounds; // center xyz, size xyz
 
-        [MessagePackObject]
         public class UvChannel
         {
-            [Key(0)] public int Channel;
-            [Key(1)] public int Dimension; // 2-4
-            [Key(2)] public float[] Values;
+            public int Channel;
+            public int Dimension; // 2-4
+            public float[] Values;
         }
 
-        [MessagePackObject]
         public class SubMesh
         {
-            [Key(0)] public int Topology;
-            [Key(1)] public int[] Indices;
+            public int Topology;
+            public int[] Indices;
         }
 
-        [MessagePackObject]
         public class BlendShape
         {
-            [Key(0)] public string Name;
-            [Key(1)] public List<BlendShapeFrame> Frames = new List<BlendShapeFrame>();
+            public string Name;
+            public List<BlendShapeFrame> Frames = new List<BlendShapeFrame>();
         }
 
-        [MessagePackObject]
         public class BlendShapeFrame
         {
-            [Key(0)] public float Weight;
-            [Key(1)] public int[] VertexIndices; // vertices with a non-zero delta
-            [Key(2)] public float[] DeltaVertices; // xyz per entry in VertexIndices
-            [Key(3)] public float[] DeltaNormals; // xyz per entry, or null
-            [Key(4)] public float[] DeltaTangents; // xyz per entry, or null
+            public float Weight;
+            public int[] VertexIndices; // vertices with a non-zero delta
+            public float[] DeltaVertices; // xyz per entry in VertexIndices
+            public float[] DeltaNormals; // xyz per entry, or null
+            public float[] DeltaTangents; // xyz per entry, or null
         }
 
-        [IgnoreMember] public int VertexCount => Vertices == null ? 0 : Vertices.Length / 3;
+        public int VertexCount => Vertices == null ? 0 : Vertices.Length / 3;
 
         // ==== capture ====
 
@@ -271,12 +266,17 @@ namespace AssetImport
 
         // ==== storage ====
 
-        public byte[] ToBytes() => LZ4MessagePackSerializer.Serialize(this);
+        public byte[] ToBytes() => LZ4MessagePackSerializer.Serialize(PackedMesh.Pack(this));
 
-        public static SerializedMesh FromBytes(byte[] bytes) => LZ4MessagePackSerializer.Deserialize<SerializedMesh>(bytes);
+        public static SerializedMesh FromBytes(byte[] bytes) => LZ4MessagePackSerializer.Deserialize<PackedMesh>(bytes).Unpack();
 
         /// <summary>Stores the mesh in the RAM cache and returns its hash (identical meshes share one entry).</summary>
-        internal string ToCache() => RamCacheUtility.ToCache(ToBytes(), (Name ?? "mesh") + FileExtension, null);
+        internal string ToCache()
+        {
+            byte[] bytes = ToBytes();
+            AssetImport.Logger.LogDebug($"Stored mesh {Name}: {VertexCount} vertices, {BlendShapes.Count} blendshapes, {bytes.Length / 1024f:F1} KB");
+            return RamCacheUtility.ToCache(bytes, (Name ?? "mesh") + FileExtension, null);
+        }
 
         private static readonly Dictionary<string, SerializedMesh> DeserializedCache = new Dictionary<string, SerializedMesh>();
 
@@ -287,7 +287,16 @@ namespace AssetImport
             if (DeserializedCache.TryGetValue(hash, out SerializedMesh cached)) return cached;
             byte[] bytes = RamCacheUtility.GetFileBlob(hash);
             if (bytes == null) return null;
-            SerializedMesh mesh = FromBytes(bytes);
+            SerializedMesh mesh;
+            try
+            {
+                mesh = FromBytes(bytes);
+            }
+            catch (Exception ex)
+            {
+                AssetImport.Logger.LogError($"Could not read stored mesh {RamCacheUtility.GetFileName(hash)}: {ex.Message}");
+                return null;
+            }
             DeserializedCache[hash] = mesh;
             return mesh;
         }
