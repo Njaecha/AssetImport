@@ -25,7 +25,7 @@ namespace AssetImport
             _toggleKey = plugin.Config.Bind("Debug", "Toggle test mesh swap", new KeyboardShortcut(KeyCode.M, KeyCode.LeftControl, KeyCode.LeftAlt),
                 "Debug builds only: toggles a test swap (current mesh + 1 unused vertex) on body, face and top of the Maker / selected Studio character.");
             _probeKey = plugin.Config.Bind("Debug", "Probe mesh readability", new KeyboardShortcut(KeyCode.R, KeyCode.LeftControl, KeyCode.LeftAlt),
-                "Debug builds only: reads body, face and top mesh without and with MeshReadAccess and logs what comes back.");
+                "Debug builds only: reads body, face and top mesh without and with MeshUtils.ForceReadable and logs what comes back.");
             plugin.gameObject.AddComponent<MeshSwapDebug>();
 
             MeshSwapApi.MeshSwapApplied += (s, e) => AssetImport.Logger.LogInfo($"[MeshSwapTest] applied {e.Swap} on {e.Renderer?.name}");
@@ -55,7 +55,7 @@ namespace AssetImport
             }
         }
 
-        /// <summary>Reads the renderer's mesh without and with <see cref="MeshReadAccess"/> and logs what comes back.</summary>
+        /// <summary>Reads the renderer's mesh without and with <see cref="KKAPI.Utilities.MeshUtils.ForceReadable"/> and logs what comes back.</summary>
         private static void Probe(Renderer renderer)
         {
             Mesh mesh = MeshSwapper.GetMesh(renderer);
@@ -87,7 +87,7 @@ namespace AssetImport
 
             string without = Read("plain ");
             string with;
-            using (MeshReadAccess.Force()) with = Read("forced");
+            using (KKAPI.Utilities.MeshUtils.ForceReadable()) with = Read("forced");
             string after = Read("after ");
             AssetImport.Logger.LogMessage($"[ReadProbe] {renderer.name} / mesh '{mesh.name}' isReadable={mesh.isReadable} vertexCount={mesh.vertexCount} subMeshes={mesh.subMeshCount}");
             AssetImport.Logger.LogInfo($"[ReadProbe]   {without}");

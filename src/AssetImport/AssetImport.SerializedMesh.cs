@@ -72,14 +72,14 @@ namespace AssetImport
         // ==== capture ====
 
         /// <summary>
-        /// Captures a mesh. Works for meshes marked as not readable too (see <see cref="MeshReadAccess"/>).
+        /// Captures a mesh. Works for meshes marked as not readable too (KKAPI MeshUtils).
         /// </summary>
         /// <param name="bones">Bones of the renderer the mesh is meant for (same order as the bindposes); null for static meshes.</param>
         /// <param name="rootBone">Root bone of that renderer, if any.</param>
         public static SerializedMesh FromMesh(Mesh mesh, Transform[] bones = null, Transform rootBone = null)
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
-            using (MeshReadAccess.Force())
+            using (KKAPI.Utilities.MeshUtils.ForceReadable())
                 return Capture(mesh, bones, rootBone);
         }
 
