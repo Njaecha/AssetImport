@@ -37,7 +37,8 @@ namespace AssetImport
             BoneNotFound,
             UnsupportedRenderer,
             BlendShapesMismatch,
-            VertexCountUnchanged
+            VertexCountUnchanged,
+            Exception
         }
 
         /// <summary>
@@ -113,7 +114,16 @@ namespace AssetImport
         /// </summary>
         public ApplyResult Apply(MeshSwapRecord record)
         {
-            ApplyResult result = ApplyInternal(record);
+            ApplyResult result;
+            try
+            {
+                result = ApplyInternal(record);
+            }
+            catch (System.Exception ex)
+            {
+                AssetImport.Logger.LogError($"Mesh swap {record} failed: {ex}");
+                result = ApplyResult.Exception;
+            }
             switch (result)
             {
                 case ApplyResult.Applied:

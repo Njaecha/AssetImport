@@ -42,7 +42,8 @@ namespace AssetImport
             {
                 MeshSwapper swapper = GetSwapper(dicKey);
                 Renderer renderer = swapper?.FindRenderer(record);
-                swapper?.Restore(record);
+                try { swapper?.Restore(record); }
+                catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
                 MeshSwapApi.RaiseRemoved(swapper?.Context, renderer, record);
             };
             return store;

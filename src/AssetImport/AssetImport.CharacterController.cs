@@ -47,7 +47,8 @@ namespace AssetImport
                 MeshSwaps.RecordRemoved += record =>
                 {
                     Renderer renderer = _swapper.IsActive(record) ? _swapper.FindRenderer(record) : null;
-                    _swapper.Restore(record);
+                    try { _swapper.Restore(record); }
+                    catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
                     MeshSwapApi.RaiseRemoved(ChaControl, renderer, record);
                 };
                 return _swapper;

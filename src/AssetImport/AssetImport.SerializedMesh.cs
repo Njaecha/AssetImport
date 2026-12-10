@@ -278,13 +278,10 @@ namespace AssetImport
             return RamCacheUtility.ToCache(bytes, (Name ?? "mesh") + FileExtension, null);
         }
 
-        private static readonly Dictionary<string, SerializedMesh> DeserializedCache = new Dictionary<string, SerializedMesh>();
-
-        /// <summary>Reads a mesh from the RAM cache by hash. Deserialized meshes are kept, cleared with <see cref="ClearDeserializedCache"/>.</summary>
+        /// <summary>Reads a mesh from the RAM cache by hash. Not cached: only needed when a renderer actually gets the swap.</summary>
         internal static SerializedMesh FromCache(string hash)
         {
             if (hash == null) return null;
-            if (DeserializedCache.TryGetValue(hash, out SerializedMesh cached)) return cached;
             byte[] bytes = RamCacheUtility.GetFileBlob(hash);
             if (bytes == null) return null;
             SerializedMesh mesh;
@@ -297,11 +294,8 @@ namespace AssetImport
                 AssetImport.Logger.LogError($"Could not read stored mesh {RamCacheUtility.GetFileName(hash)}: {ex.Message}");
                 return null;
             }
-            DeserializedCache[hash] = mesh;
             return mesh;
         }
-
-        internal static void ClearDeserializedCache() => DeserializedCache.Clear();
 
         // ==== helpers ====
 
