@@ -103,27 +103,13 @@ namespace AssetImport
                             File.WriteAllBytes(Path.Combine(GetDumpPath(), RamCacheUtility.GetFileName(asset.SourceFile)), RamCacheUtility.GetFileBlob(asset.SourceFile));
                         }
 
-                        Import import = new Import(
-                            asset.SourceFile,
-                            asset.HasBones,
-                            Instantiate(((OCIItem)newOCI).objectItem.GetComponentInChildren<MeshRenderer>().material),
-                            asset.PerRendererMaterials);
-
-                        import.Load();
-                        if (import == null || !import.IsLoaded)
-                        {
-                            Logger.LogError($"Loading {RamCacheUtility.GetFileName(asset.SourceFile)} from cache failed");
-                            continue;
-                        }
-                        foreach (int idx in asset.DynamicBoneIndices)
-                        {
-                            import.BoneNodes[idx].SetDynamic(true);
-                        }
+                        Import import = global::AssetImport.Import.FromAsset(asset, Instantiate(((OCIItem)newOCI).objectItem.GetComponentInChildren<MeshRenderer>().material));
+                        if (import == null) continue;
                         LoadProcess loadProcess = new LoadProcess(
                             ((OCIItem)newOCI).objectItem,
                             (OCIItem)newOCI,
                             import,
-                            new Vector3(asset.Scale[0], asset.Scale[1], asset.Scale[2]),
+                            asset.ScaleVector,
                             operation == SceneOperationKind.Load ? LoadProcess.LoadProcessKind.Load : LoadProcess.LoadProcessKind.Import);
 
                         FinishLoadProcess(loadProcess);
@@ -180,23 +166,9 @@ namespace AssetImport
                     File.WriteAllBytes(Path.Combine(GetDumpPath(), RamCacheUtility.GetFileName(oldAsset.SourceFile)), RamCacheUtility.GetFileBlob(oldAsset.SourceFile));
                 }
 
-                Import import = new Import(
-                    oldAsset.SourceFile,
-                    oldAsset.HasBones, 
-                    Instantiate(newItem.objectItem.GetComponentInChildren<MeshRenderer>().material),
-                    oldAsset.PerRendererMaterials
-                );
-                import.Load();
-                if (!import.IsLoaded)
-                {
-                    Logger.LogError($"Loading {oldAsset.SourceFile} from cache failed");
-                    continue;
-                }
-                foreach (int i in oldAsset.DynamicBoneIndices)
-                {
-                    import.BoneNodes[i].SetDynamic(true);
-                }
-                LoadProcess newLp = new LoadProcess(newItem.objectItem, newItem, import, new Vector3(oldAsset.Scale[0], oldAsset.Scale[1], oldAsset.Scale[2]), LoadProcess.LoadProcessKind.Copy);
+                Import import = global::AssetImport.Import.FromAsset(oldAsset, Instantiate(newItem.objectItem.GetComponentInChildren<MeshRenderer>().material));
+                if (import == null) continue;
+                LoadProcess newLp = new LoadProcess(newItem.objectItem, newItem, import, oldAsset.ScaleVector, LoadProcess.LoadProcessKind.Copy);
                 FinishLoadProcess(newLp);
             }
         }
@@ -283,14 +255,9 @@ namespace AssetImport
             ociitem.listBones.ForEach(info => Destroy(info.guideObject.gameObject));
             ociitem.listBones.Clear();
 
-            Vector3 ociScale = ociitem.guideObject.changeAmount.scale;
-
             // set imported gameObject as child of base
             GameObject importGameObject = import.GameObject;
-            importGameObject.transform.parent = loadProcessBase.transform;
-            importGameObject.transform.localPosition = Vector3.zero;
-            importGameObject.transform.localRotation = Quaternion.identity;
-            importGameObject.transform.localScale = Vector3.one;
+            import.AttachTo(loadProcessBase.transform, loadProcess.Scale);
             if (!ociitem.visible) loadProcess.Import.Renderers.ForEach(rend => rend.enabled = false);
 
             // ==== OCIItem ====
@@ -385,55 +352,16 @@ namespace AssetImport
 
             if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal)
             {
-                foreach (Material mat in import.MaterialTextures.Keys)
-                {
-                    foreach (TexturePath p in import.MaterialTextures[mat])
-                    {
-                        if (!p.Use || !p.PathOkay()) continue;
-                        byte[] data = File.ReadAllBytes(p.Path);
-                        var prop = "";
-                        switch (p.Type)
-                        {
-                            case Assimp.TextureType.Diffuse:
-                                prop = "MainTex";
-                                break;
-                            case Assimp.TextureType.Normals:
-                                prop = "NormalMap";
-                                break;
-                            default:
-                                break;
-                        }
-                        Singleton<KK_Plugins.MaterialEditor.SceneController>.Instance.SetMaterialTexture(ociitem.itemInfo.dicKey, p.Material, prop, data);
-                        Logger.LogDebug($"Set Texture on {p.Material.name} - {prop}");
-                    }
-                }
+                import.ForEachSelectedTexture((material, prop, data) =>
+                    Singleton<KK_Plugins.MaterialEditor.SceneController>.Instance.SetMaterialTexture(ociitem.itemInfo.dicKey, material, prop, data));
             }
-
-            Vector3 s = importGameObject.transform.localScale;
-            importGameObject.transform.localScale = new Vector3(s.x * loadProcess.Scale.x, s.y * loadProcess.Scale.y, s.z * loadProcess.Scale.z);
-            importGameObject.transform.localRotation *= Quaternion.Euler(new Vector3(0, 180, 0));
 
             ociitem.treeNodeObject.textName = loadProcess.Import.SourceFileName;
 
             if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal || loadProcess.Kind == LoadProcess.LoadProcessKind.Copy)
             {
-                // add to scene controller
                 if (SceneName == null) SceneName = "";
-
-                Asset asset = new Asset();
-                asset.SourceFile = loadProcess.Import.SourceIdentifier; // use identifierHash
-                asset.DynamicBoneIndices = new List<int>();
-                for (int i = 0; i < import.BoneNodes.Count; i++)
-                {
-                    BoneNode node = import.BoneNodes[i];
-                    if (node.IsDynamicRoot) asset.DynamicBoneIndices.Add(i);
-                }
-                asset.Identifier = ((OCIItem)loadProcess.Component).itemInfo.dicKey;
-                asset.Scale = new float[] { loadProcess.Scale.x, loadProcess.Scale.y, loadProcess.Scale.z };
-                asset.HasBones = loadProcess.Import.HasBones;
-                asset.PerRendererMaterials = loadProcess.Import.PerRendererMaterials;
-
-                LoadedObjects[ociitem.itemInfo.dicKey] = asset;
+                LoadedObjects[ociitem.itemInfo.dicKey] = Asset.FromLoadProcess(loadProcess, ociitem.itemInfo.dicKey);
             }
 
             Logger.LogInfo($"Asset [{loadProcess.Import.SourceFileName}] was loaded successfully");

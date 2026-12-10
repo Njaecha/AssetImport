@@ -87,6 +87,70 @@ namespace AssetImport
 
 		}
 
+        /// <summary>
+        /// Rebuilds an import from a saved <see cref="Asset"/> (file must already be in the RAM cache),
+        /// including its dynamic bone selection.
+        /// </summary>
+        /// <returns>The loaded import, or null if loading failed.</returns>
+        internal static Import FromAsset(Asset asset, Material baseMat)
+        {
+            var import = new Import(asset.SourceFile, asset.HasBones, baseMat, asset.PerRendererMaterials);
+            import.Load();
+            if (!import.IsLoaded)
+            {
+                Logger.LogError($"Loading {RamCacheUtility.GetFileName(asset.SourceFile)} from cache failed");
+                return null;
+            }
+            foreach (int idx in asset.DynamicBoneIndices)
+            {
+                import.BoneNodes[idx].SetDynamic(true);
+            }
+            return import;
+        }
+
+        /// <summary>
+        /// Parents the imported object under <paramref name="parent"/> and applies the user scale
+        /// plus the 180° Y rotation every target uses.
+        /// </summary>
+        internal void AttachTo(Transform parent, Vector3 scale)
+        {
+            Transform t = GameObject.transform;
+            t.parent = parent;
+            t.localPosition = Vector3.zero;
+            t.localRotation = Quaternion.Euler(0, 180, 0);
+            t.localScale = scale;
+        }
+
+        /// <summary>
+        /// Invokes <paramref name="apply"/> for every texture the user selected in the preload UI,
+        /// with the MaterialEditor property name and the file content.
+        /// </summary>
+        internal void ForEachSelectedTexture(Action<Material, string, byte[]> apply)
+        {
+            foreach (KeyValuePair<Material, List<TexturePath>> entry in MaterialTextures)
+            {
+                foreach (TexturePath p in entry.Value)
+                {
+                    if (!p.Use || !p.PathOkay()) continue;
+                    string prop;
+                    switch (p.Type)
+                    {
+                        case TextureType.Diffuse:
+                            prop = "MainTex";
+                            break;
+                        case TextureType.Normals:
+                            prop = "NormalMap";
+                            break;
+                        default:
+                            prop = "";
+                            break;
+                    }
+                    apply(p.Material, prop, File.ReadAllBytes(p.Path));
+                    Logger.LogDebug($"Set Texture on {p.Material.name} - {prop}");
+                }
+            }
+        }
+
 		private string GetCommonPath()
 		{
 			if (!HasTextures) return null;

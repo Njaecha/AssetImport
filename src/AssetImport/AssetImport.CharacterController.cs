@@ -406,26 +406,13 @@ namespace AssetImport
                     File.WriteAllBytes(Path.Combine(GetDumpPath(cSet), RamCacheUtility.GetFileName(asset.SourceFile)), RamCacheUtility.GetFileBlob(asset.SourceFile));
                 }
 
-                Import import = new Import(
-                    asset.SourceFile,
-                    asset.HasBones,
-                    Instantiate(accessory.Accessory.gameObject.GetComponentInChildren<Renderer>().material),
-                    asset.PerRendererMaterials);
-                import.Load();
-                if (!import.IsLoaded)
-                {
-                    Logger.LogError($"Loading {asset.SourceFile} from cache failed");
-                    continue;
-                }
-                foreach (int idx in asset.DynamicBoneIndices)
-                {
-                    import.BoneNodes[idx].SetDynamic(true);
-                }
+                Import import = global::AssetImport.Import.FromAsset(asset, Instantiate(accessory.Accessory.gameObject.GetComponentInChildren<Renderer>().material));
+                if (import == null) continue;
                 LoadProcess loadProcess = new LoadProcess(
                     accessory.Accessory.gameObject,
                     accessory,
                     import,
-                    new Vector3(asset.Scale[0], asset.Scale[1], asset.Scale[2]),
+                    asset.ScaleVector,
                     LoadProcess.LoadProcessKind.Load);
 
                 FinishLoadProcess(loadProcess);
@@ -542,14 +529,9 @@ namespace AssetImport
             if (KKAPI.Maker.MakerAPI.InsideMaker && KKAPI.Maker.AccessoriesApi.SelectedMakerAccSlot >= 0) 
                 Singleton<ChaCustom.CustomAcsChangeSlot>.Instance?.cvsAccessory[KKAPI.Maker.AccessoriesApi.SelectedMakerAccSlot]?.UpdateCustomUI();
 
-            Vector3 scale = accessory.AddMove[0, 2];
-
             // set imported gameObject as child of base
             GameObject importObject = import.GameObject;
-            importObject.transform.parent = n_move.transform;
-            importObject.transform.localPosition = Vector3.zero;
-            importObject.transform.localRotation = Quaternion.identity;
-            importObject.transform.localScale = Vector3.one;
+            import.AttachTo(n_move.transform, loadProcess.Scale);
 
             // renderers
             accessory.RendNormal = import.Renderers.ToArray();
@@ -588,59 +570,19 @@ namespace AssetImport
 
             if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal)
             {
-                foreach (Material mat in import.MaterialTextures.Keys)
-                {
-                    foreach (TexturePath p in import.MaterialTextures[mat])
-                    {
-                        if (!p.Use || !p.PathOkay()) continue;
-                        byte[] data = File.ReadAllBytes(p.Path);
-                        var prop = "";
-                        switch (p.Type)
-                        {
-                            case Assimp.TextureType.Diffuse:
-                                prop = "MainTex";
-                                break;
-                            case Assimp.TextureType.Normals:
-                                prop = "NormalMap";
-                                break;
-                            default:
-                                break;
-                        }
-                        Singleton<KK_Plugins.MaterialEditor.MaterialEditorCharaController>.Instance?.SetMaterialTexture(
-                            accessory.Slot,
-                            KK_Plugins.MaterialEditor.MaterialEditorCharaController.ObjectType.Accessory,
-                            p.Material,
-                            prop,
-                            data,
-                            importObject);
-                        Logger.LogDebug($"Set Texture on {p.Material.name} - {prop}");
-                    }
-                }
-            }
+                import.ForEachSelectedTexture((material, prop, data) =>
+                    Singleton<KK_Plugins.MaterialEditor.MaterialEditorCharaController>.Instance?.SetMaterialTexture(
+                        accessory.Slot,
+                        KK_Plugins.MaterialEditor.MaterialEditorCharaController.ObjectType.Accessory,
+                        material,
+                        prop,
+                        data,
+                        importObject));
 
-            Vector3 s = importObject.transform.localScale;
-            importObject.transform.localScale = new Vector3(s.x * loadProcess.Scale.x, s.y * loadProcess.Scale.y, s.z * loadProcess.Scale.z);
-            importObject.transform.localRotation *= Quaternion.Euler(new Vector3(0, 180, 0));
-
-            if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal)
-            {
-                Asset asset = new Asset
-                {
-                    SourceFile = loadProcess.Import.SourceIdentifier,
-                    DynamicBoneIndices = new List<int>()
-                };
-                for (int i = 0; i < import.BoneNodes.Count; i++)
-                {
-                    BoneNode node = import.BoneNodes[i];
-                    if (node.IsDynamicRoot) asset.DynamicBoneIndices.Add(i);
-                }
-                asset.Identifier = accessory.Slot;
-                asset.Scale = new float[] { loadProcess.Scale.x, loadProcess.Scale.y, loadProcess.Scale.z };
-                asset.HasBones = loadProcess.Import.HasBones;
-                asset.PerRendererMaterials = loadProcess.Import.PerRendererMaterials;
-
-                if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) loadedObjects[ChaControl.fileStatus.coordinateType] = new Dictionary<int, Asset>();
-                loadedObjects[ChaControl.fileStatus.coordinateType][asset.Identifier] = asset;
+                Asset asset = Asset.FromLoadProcess(loadProcess, accessory.Slot);
+                int cSet = ChaControl.fileStatus.coordinateType;
+                if (!loadedObjects.ContainsKey(cSet)) loadedObjects[cSet] = new Dictionary<int, Asset>();
+                loadedObjects[cSet][asset.Identifier] = asset;
             }
 
             ChaControl.ChangeAccessoryColor(accessory.Slot);
