@@ -48,7 +48,7 @@ namespace AssetImport
         /// </summary>
         /// <param name="chaControl">The character.</param>
         /// <param name="renderer">A SkinnedMeshRenderer or MeshFilter+MeshRenderer below the character.</param>
-        /// <param name="mesh">The new mesh (must be readable). It is copied.</param>
+        /// <param name="mesh">The new mesh. It is copied (meshes marked as not readable are fine).</param>
         /// <param name="blendShapeMode">What happens to the renderer's blendshapes.</param>
         /// <param name="ownerGuid">GUID of the calling plugin; used to find its swaps again.</param>
         /// <param name="extraData">Optional data owned by the calling plugin, saved and loaded with the swap.</param>
@@ -197,7 +197,6 @@ namespace AssetImport
             error = null;
             if (!renderer) { error = "renderer is null"; return false; }
             if (!mesh) { error = "mesh is null"; return false; }
-            if (!mesh.isReadable) { error = $"mesh {mesh.name} is not readable"; return false; }
 
             if (renderer is SkinnedMeshRenderer smr && mesh.bindposes.Length > 0)
             {

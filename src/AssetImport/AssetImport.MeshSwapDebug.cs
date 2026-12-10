@@ -18,11 +18,14 @@ namespace AssetImport
         private const string TestGuid = "org.njaecha.plugins.assetimport.meshswaptest";
 
         private static ConfigEntry<KeyboardShortcut> _toggleKey;
+        private static ConfigEntry<KeyboardShortcut> _probeKey;
 
         internal static void Init(AssetImport plugin)
         {
             _toggleKey = plugin.Config.Bind("Debug", "Toggle test mesh swap", new KeyboardShortcut(KeyCode.M, KeyCode.LeftControl, KeyCode.LeftAlt),
                 "Debug builds only: toggles a test swap (current mesh + 1 unused vertex) on body, face and top of the Maker / selected Studio character.");
+            _probeKey = plugin.Config.Bind("Debug", "Probe mesh readability", new KeyboardShortcut(KeyCode.R, KeyCode.LeftControl, KeyCode.LeftAlt),
+                "Debug builds only: reads body, face and top mesh without and with MeshReadAccess and logs what comes back.");
             plugin.gameObject.AddComponent<MeshSwapDebug>();
 
             MeshSwapApi.MeshSwapApplied += (s, e) => AssetImport.Logger.LogInfo($"[MeshSwapTest] applied {e.Swap} on {e.Renderer?.name}");
@@ -32,7 +35,9 @@ namespace AssetImport
 
         private void Update()
         {
-            if (_toggleKey == null || !_toggleKey.Value.IsDown()) return;
+            bool toggle = _toggleKey != null && _toggleKey.Value.IsDown();
+            bool probe = _probeKey != null && _probeKey.Value.IsDown();
+            if (!toggle && !probe) return;
 
             ChaControl chaControl = MakerAPI.InsideAndLoaded
                 ? MakerAPI.GetCharacterControl()
@@ -44,7 +49,50 @@ namespace AssetImport
             }
 
             foreach (Renderer renderer in TestRenderers(chaControl))
-                Toggle(chaControl, renderer);
+            {
+                if (probe) Probe(renderer);
+                else Toggle(chaControl, renderer);
+            }
+        }
+
+        /// <summary>Reads the renderer's mesh without and with <see cref="MeshReadAccess"/> and logs what comes back.</summary>
+        private static void Probe(Renderer renderer)
+        {
+            Mesh mesh = MeshSwapper.GetMesh(renderer);
+            if (!mesh) return;
+            string Read(string label)
+            {
+                try
+                {
+                    int shapes = mesh.blendShapeCount;
+                    float shapeDelta = 0f;
+                    if (shapes > 0)
+                    {
+                        var dv = new Vector3[mesh.vertexCount];
+                        mesh.GetBlendShapeFrameVertices(0, 0, dv, null, null);
+                        shapeDelta = dv.Sum(v => v.magnitude);
+                    }
+                    Vector3[] vertices = mesh.vertices;
+                    float checksum = vertices.Sum(v => v.x + v.y + v.z);
+                    return $"{label}: vertices {vertices.Length}, normals {mesh.normals.Length}, tangents {mesh.tangents.Length}, uv {mesh.uv.Length}, " +
+                           $"indices(0) {(mesh.subMeshCount > 0 ? mesh.GetIndices(0).Length : 0)}, boneWeights {mesh.boneWeights.Length}, " +
+                           $"bonesPerVertex {mesh.GetBonesPerVertex().Length}, shapes {shapes} ('{(shapes > 0 ? mesh.GetBlendShapeName(0) : "-")}' delta sum {shapeDelta:F4}), " +
+                           $"vertex checksum {checksum:F4}";
+                }
+                catch (System.Exception ex)
+                {
+                    return $"{label}: exception {ex.GetType().Name}: {ex.Message}";
+                }
+            }
+
+            string without = Read("plain ");
+            string with;
+            using (MeshReadAccess.Force()) with = Read("forced");
+            string after = Read("after ");
+            AssetImport.Logger.LogMessage($"[ReadProbe] {renderer.name} / mesh '{mesh.name}' isReadable={mesh.isReadable} vertexCount={mesh.vertexCount} subMeshes={mesh.subMeshCount}");
+            AssetImport.Logger.LogInfo($"[ReadProbe]   {without}");
+            AssetImport.Logger.LogInfo($"[ReadProbe]   {with}");
+            AssetImport.Logger.LogInfo($"[ReadProbe]   {after}");
         }
 
         private static IEnumerable<Renderer> TestRenderers(ChaControl chaControl)
@@ -70,11 +118,6 @@ namespace AssetImport
 
             Mesh current = MeshSwapper.GetMesh(renderer);
             if (!current) return;
-            if (!current.isReadable)
-            {
-                AssetImport.Logger.LogMessage($"[MeshSwapTest] {renderer.name}: mesh {current.name} is not readable");
-                return;
-            }
 
             Transform[] bones = renderer is SkinnedMeshRenderer smr ? smr.bones : null;
             SerializedMesh data = SerializedMesh.FromMesh(current, current.bindposes.Length > 0 ? bones : null);

@@ -74,6 +74,14 @@
     <Reference Include="KKS_MaterialEditor">
       <HintPath>..\Custom Dependencies\KKS_MaterialEditor.dll</HintPath>
     </Reference>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>..\Custom Dependencies\MonoMod.RuntimeDetour.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="MonoMod.Utils">
+      <HintPath>..\Custom Dependencies\MonoMod.Utils.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="LitJSON, Version=0.19.0.0, Culture=neutral, processorArchitecture=MSIL">
       <HintPath>..\packages\LitJson.0.19.0\lib\net45\LitJSON.dll</HintPath>
     </Reference>
@@ -168,6 +176,7 @@
     <Compile Include="AssetImport.cs" />
     <Compile Include="AssetImport.Hooks.cs" />
     <Compile Include="AssetImport.Import.cs" />
+    <Compile Include="AssetImport.MeshReadAccess.cs" />
     <Compile Include="AssetImport.MeshSwapApi.cs" />
     <Compile Include="AssetImport.MeshSwapDebug.cs" />
     <Compile Include="AssetImport.MeshSwapRecord.cs" />
