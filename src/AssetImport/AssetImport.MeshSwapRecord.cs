@@ -61,7 +61,7 @@ namespace AssetImport
 
         public bool Matches(UnityEngine.Mesh mesh)
         {
-            return mesh != null && mesh.vertexCount == VertexCount && mesh.subMeshCount == SubMeshCount;
+            return mesh && mesh.vertexCount == VertexCount && mesh.subMeshCount == SubMeshCount;
         }
 
         public static MeshFingerprint Of(UnityEngine.Mesh mesh)
