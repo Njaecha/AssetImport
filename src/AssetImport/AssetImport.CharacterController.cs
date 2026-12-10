@@ -31,6 +31,23 @@ namespace AssetImport
         /// Renderers on this character whose mesh was swapped through the API.
         /// </summary>
         internal readonly MeshSwapStore MeshSwaps = new MeshSwapStore();
+
+        private MeshSwapper _swapper;
+
+        /// <summary>
+        /// Applies/restores <see cref="MeshSwaps"/> on this character's renderers.
+        /// </summary>
+        internal MeshSwapper Swapper
+        {
+            get
+            {
+                if (_swapper != null) return _swapper;
+                _swapper = new MeshSwapper(ChaControl.transform);
+                // whenever a record goes away (replaced, item changed, outfit overwritten), undo it on the renderer
+                MeshSwaps.RecordRemoved += record => _swapper.Restore(record);
+                return _swapper;
+            }
+        }
         
         private readonly ManualLogSource Logger = Main.Logger;
 
@@ -209,6 +226,7 @@ namespace AssetImport
         {
             Logger.LogDebug($"Character Load Started {ChaControl.fileParam.fullname}");
             loadedObjects.Clear();
+            Swapper.RestoreAll();
             MeshSwaps.Clear();
             if (currentGameMode == GameMode.Maker)
             {
@@ -443,6 +461,78 @@ namespace AssetImport
         }
 
         private object _dBoneBackup;
+
+        /// <summary>
+        /// Applies the mesh swaps of the parts that were (re)built. Swaps of outfits not currently worn are skipped.
+        /// </summary>
+        internal void ApplyMeshSwaps(bool clothes, bool accessories, bool bodyAndHair)
+        {
+            if (MeshSwaps.Count == 0) return;
+            foreach (MeshSwapRecord swap in MeshSwaps.Records)
+            {
+                bool relevant = swap.Owner is Owner.Clothing ? clothes
+                    : swap.Owner is Owner.Accessory ? accessories
+                    : bodyAndHair || swap.Owner is Owner.Unknown;
+                if (!relevant) continue;
+
+                MeshSwapper.ApplyResult result = Swapper.Apply(swap);
+                switch (result)
+                {
+                    case MeshSwapper.ApplyResult.Applied:
+                        Logger.LogDebug($"Mesh swap applied: {swap}");
+                        break;
+                    case MeshSwapper.ApplyResult.AlreadyApplied:
+                    case MeshSwapper.ApplyResult.InactiveOutfit:
+                        break;
+                    default:
+                        Logger.LogWarning($"Mesh swap {swap} not applied: {result}");
+                        break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Swaps the mesh of one renderer on this character and stores the swap.
+        /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
+        /// </summary>
+        internal MeshSwapper.ApplyResult SetMeshSwap(Renderer renderer, SerializedMesh mesh, string ownerGuid, byte[] extraData, out MeshSwapRecord record)
+        {
+            record = null;
+            string path = renderer ? renderer.transform.GetPathFrom(ChaControl.transform) : null;
+            if (path == null) return MeshSwapper.ApplyResult.RendererNotFound;
+
+            Mesh original = Swapper.GetOriginalMesh(renderer);
+            record = new MeshSwapRecord
+            {
+                Owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform),
+                RendererPath = path,
+                MeshHash = mesh.ToCache(),
+                Original = original ? MeshFingerprint.Of(original) : null,
+                OwnerGuid = ownerGuid,
+                ExtraData = extraData
+            };
+
+            MeshSwaps.Set(record);
+            MeshSwapper.ApplyResult result = Swapper.Apply(record);
+            if (result != MeshSwapper.ApplyResult.Applied && result != MeshSwapper.ApplyResult.AlreadyApplied)
+            {
+                MeshSwapRecord failed = record;
+                MeshSwaps.Remove(r => r == failed);
+                record = null;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Removes the swap on a renderer and restores its original mesh.
+        /// </summary>
+        internal bool RemoveMeshSwap(Renderer renderer)
+        {
+            if (!renderer) return false;
+            string path = renderer.transform.GetPathFrom(ChaControl.transform);
+            IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
+            return MeshSwaps.Remove(r => r.RendererPath == path && OwnerUtils.SameOwner(r.Owner, owner)) > 0;
+        }
 
         internal void LoadData()
         {

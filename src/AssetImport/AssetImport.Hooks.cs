@@ -6,6 +6,7 @@ using KKAPI;
 using KKAPI.Studio.SaveLoad;
 using KKAPI.Utilities;
 using Studio;
+using System.Reflection;
 using System.Reflection.Emit;
 using ChaCustom;
 using KK_Plugins.MaterialEditor;
@@ -60,43 +61,60 @@ namespace AssetImport
             __instance?.ChaControl?.gameObject.GetComponentInChildren<AssetCharaController>()?.LoadCoordinate(coordinate);
         }
 
-        public static void MaterialEditorLoadDataTranspilerContinuer(ChaControl chaControl, bool accessories)
+        /// <summary>
+        /// Called from inside MaterialEditor's LoadData, after its wait frames and before ME applies its edits,
+        /// so imported assets and mesh swaps are in place when ME looks for renderers and materials.
+        /// </summary>
+        public static void MaterialEditorLoadDataTranspilerContinuer(MaterialEditorCharaController meController, bool clothes, bool accessories, bool hair, bool body)
         {
+            AssetCharaController controller = meController ? meController.ChaControl?.gameObject.GetComponent<AssetCharaController>() : null;
+            if (!controller) return;
             if (accessories) // do not reload accessories if they won't be updated by ME
             {
-                chaControl?.gameObject.GetComponent<AssetCharaController>()?.LoadData();
+                controller.LoadData();
             }
+            controller.ApplyMeshSwaps(clothes, accessories, hair || body);
         }
 
         [HarmonyTranspiler]
         [HarmonyPatch(typeof(MaterialEditorCharaController), nameof(MaterialEditorCharaController.LoadData), MethodType.Enumerator)]
         [HarmonyPatch(new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-        static IEnumerable<CodeInstruction> MaterialEditorLoadDataTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+        static IEnumerable<CodeInstruction> MaterialEditorLoadDataTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator, MethodBase original)
         {
-            var code = new List<CodeInstruction>(instructions);
-            object accessoriesLdfldOperant = null;
-
-            foreach (CodeInstruction c in code.Where(c => c != null).Where(c => c.operand != null))
+            // fields of the compiler generated enumerator: the captured arguments and the controller
+            Type enumerator = original.DeclaringType;
+            FieldInfo thisField = AccessTools.GetDeclaredFields(enumerator).FirstOrDefault(f => f.Name.Contains("__this"));
+            FieldInfo clothesField = AccessTools.Field(enumerator, "clothes");
+            FieldInfo accessoriesField = AccessTools.Field(enumerator, "accessories");
+            FieldInfo hairField = AccessTools.Field(enumerator, "hair");
+            FieldInfo bodyField = AccessTools.Field(enumerator, "body");
+            if (thisField == null || clothesField == null || accessoriesField == null || hairField == null || bodyField == null)
             {
-                if  (c.operand.ToString().Equals("System.Boolean accessories"))
-                {
-                    accessoriesLdfldOperant = c.operand;
-                }
-                if (c.operand.ToString().Contains("__this"))
-                {
-                }
+                AssetImport.Logger.LogError("MaterialEditor LoadData transpiler: enumerator fields not found, assets will not reload with MaterialEditor!");
+                return instructions;
             }
 
+            // insert right before the "if (body)" branch in front of CorrectTongue(); the call is stack-neutral, so it runs regardless of body
             CodeMatcher cm = new CodeMatcher(instructions, generator);
-            cm.MatchForward(false, new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(KK_Plugins.MaterialEditor.MaterialEditorCharaController), "CorrectTongue")));
+            cm.MatchForward(false, new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(MaterialEditorCharaController), "CorrectTongue")));
+            if (cm.IsInvalid)
+            {
+                AssetImport.Logger.LogError("MaterialEditor LoadData transpiler: CorrectTongue call not found, assets will not reload with MaterialEditor!");
+                return instructions;
+            }
             cm.Advance(-2);
             cm.InsertAndAdvance(
                 new CodeInstruction(OpCodes.Ldarg_0),
-                new CodeInstruction(OpCodes.Call, AccessTools.PropertyGetter(typeof(KKAPI.Chara.CharaCustomFunctionController), nameof(KKAPI.Chara.CharaCustomFunctionController.ChaControl))),
+                new CodeInstruction(OpCodes.Ldfld, thisField),
                 new CodeInstruction(OpCodes.Ldarg_0),
-                new CodeInstruction(OpCodes.Ldfld, accessoriesLdfldOperant),
-                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Hooks), nameof(MaterialEditorLoadDataTranspilerContinuer))),
-                new CodeInstruction(OpCodes.Nop)
+                new CodeInstruction(OpCodes.Ldfld, clothesField),
+                new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Ldfld, accessoriesField),
+                new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Ldfld, hairField),
+                new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Ldfld, bodyField),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Hooks), nameof(MaterialEditorLoadDataTranspilerContinuer)))
                 );
 
             return cm.Instructions();

@@ -31,11 +31,92 @@ namespace AssetImport
         /// </summary>
         internal static readonly Dictionary<int, MeshSwapStore> ItemMeshSwaps = new Dictionary<int, MeshSwapStore>();
 
+        private static readonly Dictionary<int, MeshSwapper> ItemSwappers = new Dictionary<int, MeshSwapper>();
+
         internal static MeshSwapStore GetMeshSwaps(int dicKey, bool create = false)
         {
             if (ItemMeshSwaps.TryGetValue(dicKey, out MeshSwapStore store)) return store;
             if (!create) return null;
-            return ItemMeshSwaps[dicKey] = new MeshSwapStore();
+            store = ItemMeshSwaps[dicKey] = new MeshSwapStore();
+            store.RecordRemoved += record => GetSwapper(dicKey)?.Restore(record);
+            return store;
+        }
+
+        /// <summary>
+        /// The swapper for a studio object, null if the object doesn't exist (anymore).
+        /// </summary>
+        internal static MeshSwapper GetSwapper(int dicKey)
+        {
+            if (!Studio.Studio.Instance.dicObjectCtrl.TryGetValue(dicKey, out ObjectCtrlInfo oci) || oci is OCIChar) return null;
+            Transform root = oci.guideObject ? oci.guideObject.transformTarget : null;
+            if (!root) return null;
+            if (ItemSwappers.TryGetValue(dicKey, out MeshSwapper swapper) && swapper.Root == root) return swapper;
+            swapper?.Reset();
+            return ItemSwappers[dicKey] = new MeshSwapper(root);
+        }
+
+        /// <summary>
+        /// Applies all mesh swaps of a studio object.
+        /// </summary>
+        internal static void ApplyItemMeshSwaps(int dicKey)
+        {
+            MeshSwapStore store = GetMeshSwaps(dicKey);
+            if (store == null || store.Count == 0) return;
+            MeshSwapper swapper = GetSwapper(dicKey);
+            if (swapper == null) return;
+            foreach (MeshSwapRecord swap in store.Records)
+            {
+                MeshSwapper.ApplyResult result = swapper.Apply(swap);
+                if (result == MeshSwapper.ApplyResult.Applied) Logger.LogDebug($"Mesh swap applied on object {dicKey}: {swap}");
+                else if (result != MeshSwapper.ApplyResult.AlreadyApplied) Logger.LogWarning($"Mesh swap {swap} on object {dicKey} not applied: {result}");
+            }
+        }
+
+        /// <summary>
+        /// Swaps the mesh of one renderer on a studio object and stores the swap.
+        /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
+        /// </summary>
+        internal static MeshSwapper.ApplyResult SetMeshSwap(ObjectCtrlInfo oci, Renderer renderer, SerializedMesh mesh, string ownerGuid, byte[] extraData, out MeshSwapRecord record)
+        {
+            record = null;
+            int dicKey = oci.objectInfo.dicKey;
+            MeshSwapper swapper = GetSwapper(dicKey);
+            string path = swapper != null && renderer ? renderer.transform.GetPathFrom(swapper.Root) : null;
+            if (path == null) return MeshSwapper.ApplyResult.RendererNotFound;
+
+            Mesh original = swapper.GetOriginalMesh(renderer);
+            record = new MeshSwapRecord
+            {
+                Owner = new Owner.ItemOrBodyOrDefault(),
+                RendererPath = path,
+                MeshHash = mesh.ToCache(),
+                Original = original ? MeshFingerprint.Of(original) : null,
+                OwnerGuid = ownerGuid,
+                ExtraData = extraData
+            };
+
+            MeshSwapStore store = GetMeshSwaps(dicKey, true);
+            store.Set(record);
+            MeshSwapper.ApplyResult result = swapper.Apply(record);
+            if (result != MeshSwapper.ApplyResult.Applied && result != MeshSwapper.ApplyResult.AlreadyApplied)
+            {
+                MeshSwapRecord failed = record;
+                store.Remove(r => r == failed);
+                record = null;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Removes the swap on a renderer of a studio object and restores its original mesh.
+        /// </summary>
+        internal static bool RemoveMeshSwap(ObjectCtrlInfo oci, Renderer renderer)
+        {
+            MeshSwapStore store = GetMeshSwaps(oci.objectInfo.dicKey);
+            MeshSwapper swapper = GetSwapper(oci.objectInfo.dicKey);
+            if (store == null || swapper == null || !renderer) return false;
+            string path = renderer.transform.GetPathFrom(swapper.Root);
+            return store.Remove(r => r.RendererPath == path) > 0;
         }
 
         private static readonly ManualLogSource Logger = Main.Logger;
@@ -99,6 +180,8 @@ namespace AssetImport
             {
                 LoadedObjects.Clear();
                 ItemMeshSwaps.Clear();
+                foreach (MeshSwapper swapper in ItemSwappers.Values) swapper.Reset();
+                ItemSwappers.Clear();
             }
             if (data == null || operation == SceneOperationKind.Clear) return;
 
@@ -149,6 +232,10 @@ namespace AssetImport
                 }
             }
             
+            // mesh swaps last, they may target renderers of imported assets
+            foreach (ObjectCtrlInfo oci in loadedItems.Values)
+                if (oci?.objectInfo != null) ApplyItemMeshSwaps(oci.objectInfo.dicKey);
+
             ForceKKPEreload();
         }
 
@@ -201,7 +288,12 @@ namespace AssetImport
 
         protected override void OnObjectDeleted(ObjectCtrlInfo oci)
         {
-            if (oci?.objectInfo != null) ItemMeshSwaps.Remove(oci.objectInfo.dicKey);
+            if (oci?.objectInfo != null)
+            {
+                ItemMeshSwaps.Remove(oci.objectInfo.dicKey);
+                if (ItemSwappers.TryGetValue(oci.objectInfo.dicKey, out MeshSwapper swapper)) swapper.Reset();
+                ItemSwappers.Remove(oci.objectInfo.dicKey);
+            }
             if (!(oci is OCIItem item)) return;
             if (LoadedObjects.ContainsKey(item.itemInfo.dicKey))
             {
@@ -237,6 +329,9 @@ namespace AssetImport
                 LoadProcess newLp = new LoadProcess(newItem.objectItem, newItem, import, oldAsset.ScaleVector, LoadProcess.LoadProcessKind.Copy);
                 FinishLoadProcess(newLp);
             }
+
+            foreach (ObjectCtrlInfo copied in copiedItems.Values)
+                if (copied?.objectInfo != null) ApplyItemMeshSwaps(copied.objectInfo.dicKey);
         }
 
 
