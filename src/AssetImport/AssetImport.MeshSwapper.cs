@@ -130,9 +130,18 @@ namespace AssetImport
             return result;
         }
 
+        /// <summary>
+        /// Whether the record's owner is currently worn (outfit slot, head, uncensor). Checked before any renderer lookup:
+        /// paths repeat across outfit slots, so a record of another outfit would find the current outfit's renderer.
+        /// Unknown owners can only be resolved from their renderer and count as active.
+        /// </summary>
+        public bool IsActive(MeshSwapRecord record) =>
+            record.Owner == null || record.Owner is Owner.Unknown || OwnerUtils.IsOwnerActive(_root, record.Owner);
+
         private ApplyResult ApplyInternal(MeshSwapRecord record)
         {
             PruneDestroyed();
+            if (!IsActive(record)) return ApplyResult.InactiveOwner;
 
             Renderer renderer = FindRenderer(record);
             if (!renderer) return ApplyResult.RendererNotFound;
@@ -235,6 +244,7 @@ namespace AssetImport
         /// </summary>
         public bool Restore(MeshSwapRecord record)
         {
+            if (!IsActive(record)) return false;
             Renderer renderer = FindRenderer(record);
             return renderer && Restore(renderer);
         }
@@ -434,6 +444,7 @@ namespace AssetImport
         {
             foreach (MeshSwapRecord record in records)
             {
+                if (!IsActive(record)) continue;
                 Renderer renderer = FindRenderer(record);
                 if (!renderer || !renderer.transform.IsChildOf(parent)) continue;
                 ApplyResult result = Apply(record);

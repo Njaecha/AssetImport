@@ -46,7 +46,7 @@ namespace AssetImport
                 // whenever a record goes away (replaced, item changed, outfit overwritten), undo it on the renderer
                 MeshSwaps.RecordRemoved += record =>
                 {
-                    Renderer renderer = _swapper.FindRenderer(record);
+                    Renderer renderer = _swapper.IsActive(record) ? _swapper.FindRenderer(record) : null;
                     _swapper.Restore(record);
                     MeshSwapApi.RaiseRemoved(ChaControl, renderer, record);
                 };
@@ -478,7 +478,7 @@ namespace AssetImport
                 bool relevant = swap.Owner is Owner.Clothing ? clothes
                     : swap.Owner is Owner.Accessory ? accessories
                     : bodyAndHair || swap.Owner is Owner.Unknown;
-                if (!relevant) continue;
+                if (!relevant || !Swapper.IsActive(swap)) continue;
 
                 MeshSwapper.ApplyResult result = Swapper.Apply(swap);
                 switch (result)

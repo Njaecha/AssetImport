@@ -266,7 +266,8 @@ namespace AssetImport
             ExtraData = record.ExtraData == null ? null : (byte[])record.ExtraData.Clone();
             OriginalVertexCount = record.Original?.VertexCount ?? 0;
             OriginalMeshName = record.Original?.Name;
-            Renderer = swapper?.FindRenderer(record);
+            // only for active owners: a record of another outfit would find the current outfit's renderer at the same path
+            Renderer = swapper != null && swapper.IsActive(record) ? swapper.FindRenderer(record) : null;
             IsApplied = swapper != null && Renderer && swapper.IsSwapped(Renderer);
         }
 
