@@ -146,6 +146,8 @@ namespace AssetImport
                 if (newBones != null) skinned.bones = newBones;
                 if (data.RootBoneName != null && BoneLookup(state.OriginalBones, state.OriginalRootBone).TryGetValue(data.RootBoneName, out Transform root))
                     skinned.rootBone = root;
+                // detaching first makes the renderer drop skinning buffers sized for the old mesh (vertex count changes)
+                skinned.sharedMesh = null;
                 skinned.sharedMesh = state.Swapped;
             }
             else
@@ -190,6 +192,7 @@ namespace AssetImport
             {
                 if (renderer is SkinnedMeshRenderer smr)
                 {
+                    smr.sharedMesh = null;
                     smr.sharedMesh = state.Original;
                     smr.bones = state.OriginalBones;
                     smr.rootBone = state.OriginalRootBone;
