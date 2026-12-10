@@ -67,6 +67,8 @@ namespace AssetImport
             [Key(4)] public float[] DeltaTangents; // xyz per entry, or null
         }
 
+        [IgnoreMember] public int VertexCount => Vertices == null ? 0 : Vertices.Length / 3;
+
         // ==== capture ====
 
         /// <summary>

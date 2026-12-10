@@ -514,6 +514,14 @@ namespace AssetImport
             }
 
             Mesh original = Swapper.GetOriginalMesh(renderer);
+
+            if (original && original.vertexCount == mesh.VertexCount)
+            {
+                error = "the new mesh has the same vertex count as the original; changes that keep the vertex count belong in a blendshape (BlendshapeCreator), not a mesh swap";
+                Logger.LogWarning($"Mesh swap on {path} rejected: {error}");
+                return MeshSwapper.ApplyResult.VertexCountUnchanged;
+            }
+
             IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
 
             record = new MeshSwapRecord

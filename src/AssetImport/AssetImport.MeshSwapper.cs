@@ -36,21 +36,34 @@ namespace AssetImport
             FingerprintMismatch,
             BoneNotFound,
             UnsupportedRenderer,
-            BlendShapesMismatch
+            BlendShapesMismatch,
+            VertexCountUnchanged
         }
 
+        /// <summary>
+        /// State of one swapped renderer. Everything needed later is copied here, so nothing depends on our mesh object
+        /// staying alive (another plugin may destroy it after putting its own copy on the renderer).
+        /// </summary>
         private class SwapState
         {
             public Mesh Original;
+            public int OriginalVertexCount;
+            public bool OriginalWasSkinned;
             public Transform[] OriginalBones;
             public Transform OriginalRootBone;
             public Material[] OriginalMaterials;
             public Mesh Swapped;
+            public int SwappedVertexCount;
             public string Hash;
         }
 
+        /// <summary>
+        /// Keyed by the renderer's GameObject, not the Renderer component: another plugin may replace the component
+        /// (BlendshapeCreator converts MeshFilter+MeshRenderer into a SkinnedMeshRenderer), the object stays.
+        /// </summary>
+        private readonly Dictionary<GameObject, SwapState> _states = new Dictionary<GameObject, SwapState>();
+
         private readonly Transform _root;
-        private readonly Dictionary<Renderer, SwapState> _states = new Dictionary<Renderer, SwapState>();
 
         /// <param name="root">Transform renderer paths are relative to (ChaControl / studio object's transformTarget).</param>
         public MeshSwapper(Transform root)
@@ -71,19 +84,26 @@ namespace AssetImport
         /// </summary>
         public Mesh GetOriginalMesh(Renderer renderer)
         {
-            if (renderer && _states.TryGetValue(renderer, out SwapState state)) return state.Original;
+            if (renderer && _states.TryGetValue(renderer.gameObject, out SwapState state)) return state.Original;
             return GetMesh(renderer);
         }
 
-        public bool IsSwapped(Renderer renderer) => renderer && _states.TryGetValue(renderer, out SwapState state) && IsOurs(GetMesh(renderer), state.Swapped);
+        public bool IsSwapped(Renderer renderer) => renderer && _states.TryGetValue(renderer.gameObject, out SwapState state) && IsOurs(GetMesh(renderer), state);
 
         /// <summary>
-        /// The stored swap mesh currently applied to the renderer (without anything other plugins added on top), or null if it isn't swapped.
+        /// The stored swap mesh applied to the renderer (without anything other plugins did to their copies), or null if it isn't swapped.
+        /// Rebuilt from the stored data if our mesh object was destroyed by someone else.
         /// </summary>
-        public Mesh GetSwapMesh(Renderer renderer) => IsSwapped(renderer) ? _states[renderer].Swapped : null;
+        public Mesh GetSwapMesh(Renderer renderer)
+        {
+            if (!IsSwapped(renderer)) return null;
+            SwapState state = _states[renderer.gameObject];
+            if (!state.Swapped) state.Swapped = SerializedMesh.FromCache(state.Hash)?.ToMesh();
+            return state.Swapped;
+        }
 
         /// <summary>
-        /// Applies a swap. Idempotent: a renderer that already shows this swap is left alone.
+        /// Applies a swap. Idempotent: a renderer that already shows this swap (or another plugin's copy of it) is left alone.
         /// </summary>
         public ApplyResult Apply(MeshSwapRecord record)
         {
@@ -91,6 +111,7 @@ namespace AssetImport
 
             Renderer renderer = FindRenderer(record);
             if (!renderer) return ApplyResult.RendererNotFound;
+            GameObject key = renderer.gameObject;
 
             if (record.Owner is Owner.Unknown || record.Owner == null)
                 record.Owner = OwnerUtils.ResolveOwner(_root, renderer.transform);
@@ -101,10 +122,9 @@ namespace AssetImport
             Mesh current = GetMesh(renderer);
 
             // already swapped by us?
-            if (_states.TryGetValue(renderer, out SwapState existing))
+            if (_states.TryGetValue(key, out SwapState existing))
             {
-                // our mesh, or a copy of it with shapes appended (BlendshapeCreator) or untouched (BustNormal.Init): still our swap
-                if (IsOurs(current, existing.Swapped))
+                if (IsOurs(current, existing))
                 {
                     if (existing.Hash == record.MeshHash) return ApplyResult.AlreadyApplied;
                     Restore(renderer);
@@ -112,22 +132,25 @@ namespace AssetImport
                 }
                 else
                 {
-                    // the renderer got a different mesh from somewhere else (e.g. item reloaded); our state is stale
-                    Object.Destroy(existing.Swapped);
-                    _states.Remove(renderer);
+                    // the renderer got a different mesh from somewhere else (e.g. item reloaded, uncensor changed); our state is stale
+                    Forget(key);
                 }
             }
 
-            Mesh original = current;
-            if (record.Original != null && !record.Original.Matches(original)) return ApplyResult.FingerprintMismatch;
+            if (record.Original != null && !record.Original.Matches(current)) return ApplyResult.FingerprintMismatch;
 
             SerializedMesh data = SerializedMesh.FromCache(record.MeshHash);
             if (data == null) return ApplyResult.MeshDataMissing;
+            // ownership of the renderer's mesh is recognised by vertex count, so a swap must change it
+            if (current && data.VertexCount == current.vertexCount) return ApplyResult.VertexCountUnchanged;
 
             var state = new SwapState
             {
-                Original = original,
+                Original = current,
+                OriginalVertexCount = current ? current.vertexCount : 0,
+                OriginalWasSkinned = renderer is SkinnedMeshRenderer,
                 OriginalMaterials = renderer.sharedMaterials,
+                SwappedVertexCount = data.VertexCount,
                 Hash = record.MeshHash
             };
 
@@ -178,7 +201,7 @@ namespace AssetImport
                 renderer.sharedMaterials = adjusted;
             }
 
-            _states[renderer] = state;
+            _states[key] = state;
             return ApplyResult.Applied;
         }
 
@@ -188,34 +211,38 @@ namespace AssetImport
         public bool Restore(MeshSwapRecord record)
         {
             Renderer renderer = FindRenderer(record);
-            return renderer && _states.ContainsKey(renderer) && Restore(renderer);
+            return renderer && Restore(renderer);
         }
 
         /// <summary>
         /// Restores the original mesh, bones and materials of a swapped renderer.
+        /// Whatever other plugins did to their copy of our mesh is dropped with it; they redo it on the original if they need to.
         /// </summary>
         public bool Restore(Renderer renderer)
         {
-            if (!renderer || !_states.TryGetValue(renderer, out SwapState state)) return false;
-            _states.Remove(renderer);
+            if (!renderer || !_states.TryGetValue(renderer.gameObject, out SwapState state)) return false;
+            Forget(renderer.gameObject);
 
-            // only put things back if nobody replaced our mesh in the meantime (a copy of it still counts as ours)
-            if (IsOurs(GetMesh(renderer), state.Swapped))
+            // only put things back if the renderer still shows our swap (or a copy of it)
+            if (!IsOurs(GetMesh(renderer), state)) return true;
+
+            if (renderer is SkinnedMeshRenderer smr)
             {
-                if (renderer is SkinnedMeshRenderer smr)
+                smr.sharedMesh = null;
+                smr.sharedMesh = state.Original;
+                // bones only if the renderer was skinned before; a converted renderer keeps what the converter set up
+                if (state.OriginalWasSkinned)
                 {
-                    smr.sharedMesh = null;
-                    smr.sharedMesh = state.Original;
                     smr.bones = state.OriginalBones;
                     smr.rootBone = state.OriginalRootBone;
                 }
-                else
-                {
-                    renderer.GetComponent<MeshFilter>().sharedMesh = state.Original;
-                }
-                renderer.sharedMaterials = state.OriginalMaterials;
             }
-            Object.Destroy(state.Swapped);
+            else
+            {
+                MeshFilter filter = renderer.GetComponent<MeshFilter>();
+                if (filter) filter.sharedMesh = state.Original;
+            }
+            renderer.sharedMaterials = state.OriginalMaterials;
             return true;
         }
 
@@ -224,8 +251,13 @@ namespace AssetImport
         /// </summary>
         public void RestoreAll()
         {
-            foreach (Renderer renderer in _states.Keys.ToList()) Restore(renderer);
             PruneDestroyed();
+            foreach (GameObject go in _states.Keys.ToList())
+            {
+                Renderer renderer = go.GetComponent<Renderer>();
+                if (renderer) Restore(renderer);
+                else Forget(go);
+            }
         }
 
         /// <summary>
@@ -233,17 +265,30 @@ namespace AssetImport
         /// </summary>
         public void Reset()
         {
-            foreach (SwapState state in _states.Values) Object.Destroy(state.Swapped);
+            foreach (SwapState state in _states.Values) DestroyOurMesh(state);
             _states.Clear();
+        }
+
+        private void Forget(GameObject key)
+        {
+            if (!_states.TryGetValue(key, out SwapState state)) return;
+            DestroyOurMesh(state);
+            _states.Remove(key);
         }
 
         private void PruneDestroyed()
         {
-            foreach (Renderer dead in _states.Keys.Where(r => !r).ToList())
+            foreach (GameObject dead in _states.Keys.Where(go => !go).ToList())
             {
-                Object.Destroy(_states[dead].Swapped);
+                DestroyOurMesh(_states[dead]);
                 _states.Remove(dead);
             }
+        }
+
+        private static void DestroyOurMesh(SwapState state)
+        {
+            if (state.Swapped) Object.Destroy(state.Swapped);
+            state.Swapped = null;
         }
 
         /// <summary>
@@ -260,18 +305,16 @@ namespace AssetImport
         }
 
         /// <summary>
-        /// Whether <paramref name="candidate"/> is our swapped mesh or derived from it: an Instantiate() copy (BustNormal.Init)
-        /// or a copy with blendshapes appended (BlendshapeCreator clones the mesh and appends its shapes).
+        /// Whether the renderer's current mesh is our swap or derived from it. Other plugins may put their own copy of our mesh
+        /// on the renderer (BustNormal.Init, BlendshapeCreator, PregnancyPlus clone it and add/replace blendshapes or normals);
+        /// only we change the vertex count, so a mesh with our vertex count is ours. A swap always changes the vertex count,
+        /// so this cannot be confused with the original.
         /// </summary>
-        private static bool IsOurs(Mesh candidate, Mesh swapped)
+        private static bool IsOurs(Mesh candidate, SwapState state)
         {
-            if (!candidate || !swapped) return false;
-            if (candidate == swapped) return true;
-            if (candidate.vertexCount != swapped.vertexCount || candidate.subMeshCount != swapped.subMeshCount) return false;
-            if (candidate.blendShapeCount < swapped.blendShapeCount) return false;
-            for (int i = 0; i < swapped.blendShapeCount; i++)
-                if (candidate.GetBlendShapeName(i) != swapped.GetBlendShapeName(i)) return false;
-            return true;
+            if (!candidate) return false;
+            if (state.Swapped && candidate == state.Swapped) return true;
+            return candidate.vertexCount == state.SwappedVertexCount && candidate.vertexCount != state.OriginalVertexCount;
         }
 
         /// <summary>
