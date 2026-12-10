@@ -25,6 +25,29 @@ namespace AssetImport
             AssetImport.asc.SceneName = _path.Substring(_path.LastIndexOf("/") + 1, _path.Length - _path.LastIndexOf("/") - 1);
         }
 
+        // mesh swap reapply points for things that replace meshes outside of MaterialEditor's LoadData
+
+        /// <summary>
+        /// BustNormal.Init is called by the game (body, top, bra) and by UncensorSelector (body) once that mesh is final.
+        /// It also replaces the renderer's mesh with a copy. Swaps below it are applied again, so they always win over the uncensor.
+        /// </summary>
+        [HarmonyPostfix, HarmonyPatch(typeof(BustNormal), nameof(BustNormal.Init))]
+        private static void BustNormalInitHook(GameObject objTarg)
+        {
+            if (!objTarg) return;
+            objTarg.GetComponentInParent<ChaControl>()?.GetComponent<AssetCharaController>()?.ApplyMeshSwapsBelow(objTarg.transform);
+        }
+
+        /// <summary>
+        /// Called by both the sync and async head loaders after the new head exists.
+        /// </summary>
+        [HarmonyPostfix, HarmonyPatch(typeof(ChaControl), nameof(ChaControl.InitShapeFace))]
+        private static void InitShapeFaceHook(ChaControl __instance)
+        {
+            if (!__instance || !__instance.objHead) return;
+            __instance.GetComponent<AssetCharaController>()?.ApplyMeshSwapsBelow(__instance.objHead.transform);
+        }
+
         // clothing events, piggy-backing on MaterialEditor like BlendShapeCreator does
 
         [HarmonyPostfix, HarmonyPatch(typeof(MaterialEditorCharaController), "ClothingCopiedEvent")] // internal in MaterialEditor

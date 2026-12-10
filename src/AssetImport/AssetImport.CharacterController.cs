@@ -502,9 +502,22 @@ namespace AssetImport
             if (path == null) return MeshSwapper.ApplyResult.RendererNotFound;
 
             Mesh original = Swapper.GetOriginalMesh(renderer);
+            IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
+
+            // body and head meshes: the game drives their blendshapes by index, so they must be kept
+            if (!MeshSwapper.KeepsBlendShapes(original, mesh, out string problem))
+            {
+                if (owner is Owner.ItemOrBodyOrDefault)
+                {
+                    Logger.LogWarning($"Mesh swap on {path} rejected, body/head meshes must keep their blendshapes: {problem}");
+                    return MeshSwapper.ApplyResult.BlendShapesMismatch;
+                }
+                Logger.LogWarning($"Mesh swap on {path}: {problem}. Anything that drives these blendshapes by index will behave differently.");
+            }
+
             record = new MeshSwapRecord
             {
-                Owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform),
+                Owner = owner,
                 RendererPath = path,
                 MeshHash = mesh.ToCache(),
                 Original = original ? MeshFingerprint.Of(original) : null,
@@ -532,6 +545,16 @@ namespace AssetImport
             string path = renderer.transform.GetPathFrom(ChaControl.transform);
             IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
             return MeshSwaps.Remove(r => r.RendererPath == path && OwnerUtils.SameOwner(r.Owner, owner)) > 0;
+        }
+
+        /// <summary>
+        /// Reapplies the swaps below a part of the character that was just rebuilt or had its mesh replaced
+        /// (body after the game or UncensorSelector, head after a head change, top/bra after BustNormal setup).
+        /// </summary>
+        internal void ApplyMeshSwapsBelow(Transform parent)
+        {
+            if (MeshSwaps.Count == 0 || !parent) return;
+            Swapper.ApplyBelow(MeshSwaps.Records, parent);
         }
 
         internal void LoadData()

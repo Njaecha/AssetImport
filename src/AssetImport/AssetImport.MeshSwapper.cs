@@ -19,7 +19,8 @@ namespace AssetImport
             MeshDataMissing,
             FingerprintMismatch,
             BoneNotFound,
-            UnsupportedRenderer
+            UnsupportedRenderer,
+            BlendShapesMismatch
         }
 
         private class SwapState
@@ -76,32 +77,44 @@ namespace AssetImport
 
             if (!(renderer is SkinnedMeshRenderer) && !renderer.GetComponent<MeshFilter>()) return ApplyResult.UnsupportedRenderer;
 
+            Mesh current = GetMesh(renderer);
+            SwapState adopted = null;
+
             // already swapped by us?
             if (_states.TryGetValue(renderer, out SwapState existing))
             {
-                if (GetMesh(renderer) == existing.Swapped)
+                if (current == existing.Swapped)
                 {
                     if (existing.Hash == record.MeshHash) return ApplyResult.AlreadyApplied;
                     Restore(renderer);
+                    current = GetMesh(renderer);
+                }
+                else if (IsCopyOf(current, existing.Swapped))
+                {
+                    // someone instantiated our mesh and put the copy on the renderer (BustNormal.Init does this);
+                    // it is still our swap, keep the original from before and swap again with a fresh instance
+                    Object.Destroy(existing.Swapped);
+                    _states.Remove(renderer);
+                    adopted = existing;
                 }
                 else
                 {
-                    // the renderer got a new mesh from somewhere else (e.g. item reloaded); our state is stale
+                    // the renderer got a different mesh from somewhere else (e.g. item reloaded); our state is stale
                     Object.Destroy(existing.Swapped);
                     _states.Remove(renderer);
                 }
             }
 
-            Mesh current = GetMesh(renderer);
-            if (record.Original != null && !record.Original.Matches(current)) return ApplyResult.FingerprintMismatch;
+            Mesh original = adopted != null ? adopted.Original : current;
+            if (record.Original != null && !record.Original.Matches(original)) return ApplyResult.FingerprintMismatch;
 
             SerializedMesh data = SerializedMesh.FromCache(record.MeshHash);
             if (data == null) return ApplyResult.MeshDataMissing;
 
             var state = new SwapState
             {
-                Original = current,
-                OriginalMaterials = renderer.sharedMaterials,
+                Original = original,
+                OriginalMaterials = adopted != null ? adopted.OriginalMaterials : renderer.sharedMaterials,
                 Hash = record.MeshHash
             };
 
@@ -109,11 +122,11 @@ namespace AssetImport
             Transform[] newBones = null;
             if (renderer is SkinnedMeshRenderer smr)
             {
-                state.OriginalBones = smr.bones;
-                state.OriginalRootBone = smr.rootBone;
+                state.OriginalBones = adopted != null ? adopted.OriginalBones : smr.bones;
+                state.OriginalRootBone = adopted != null ? adopted.OriginalRootBone : smr.rootBone;
                 if (data.BoneNames != null)
                 {
-                    Dictionary<string, Transform> available = BoneLookup(smr);
+                    Dictionary<string, Transform> available = BoneLookup(state.OriginalBones, state.OriginalRootBone);
                     newBones = new Transform[data.BoneNames.Length];
                     for (int i = 0; i < newBones.Length; i++)
                     {
@@ -131,7 +144,7 @@ namespace AssetImport
             if (renderer is SkinnedMeshRenderer skinned)
             {
                 if (newBones != null) skinned.bones = newBones;
-                if (data.RootBoneName != null && BoneLookup(skinned).TryGetValue(data.RootBoneName, out Transform root))
+                if (data.RootBoneName != null && BoneLookup(state.OriginalBones, state.OriginalRootBone).TryGetValue(data.RootBoneName, out Transform root))
                     skinned.rootBone = root;
                 skinned.sharedMesh = state.Swapped;
             }
@@ -171,8 +184,9 @@ namespace AssetImport
             if (!renderer || !_states.TryGetValue(renderer, out SwapState state)) return false;
             _states.Remove(renderer);
 
-            // only put things back if nobody replaced our mesh in the meantime
-            if (GetMesh(renderer) == state.Swapped)
+            // only put things back if nobody replaced our mesh in the meantime (a copy of it still counts as ours)
+            Mesh current = GetMesh(renderer);
+            if (current == state.Swapped || IsCopyOf(current, state.Swapped))
             {
                 if (renderer is SkinnedMeshRenderer smr)
                 {
@@ -217,15 +231,71 @@ namespace AssetImport
             }
         }
 
-        private Dictionary<string, Transform> BoneLookup(SkinnedMeshRenderer smr)
+        /// <summary>
+        /// The renderer's original bones and root bone by name.
+        /// </summary>
+        private static Dictionary<string, Transform> BoneLookup(Transform[] bones, Transform rootBone)
         {
             var lookup = new Dictionary<string, Transform>();
-            // the renderer's own bones (the original ones if it is swapped already) and its root bone
-            Transform[] bones = _states.TryGetValue(smr, out SwapState state) ? state.OriginalBones : smr.bones;
-            foreach (Transform bone in bones)
-                if (bone && !lookup.ContainsKey(bone.name)) lookup[bone.name] = bone;
-            if (smr.rootBone && !lookup.ContainsKey(smr.rootBone.name)) lookup[smr.rootBone.name] = smr.rootBone;
+            if (bones != null)
+                foreach (Transform bone in bones)
+                    if (bone && !lookup.ContainsKey(bone.name)) lookup[bone.name] = bone;
+            if (rootBone && !lookup.ContainsKey(rootBone.name)) lookup[rootBone.name] = rootBone;
             return lookup;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="candidate"/> looks like an Instantiate() copy of <paramref name="mesh"/>.
+        /// </summary>
+        private static bool IsCopyOf(Mesh candidate, Mesh mesh)
+        {
+            return candidate && mesh && candidate != mesh
+                   && candidate.vertexCount == mesh.vertexCount
+                   && candidate.subMeshCount == mesh.subMeshCount
+                   && candidate.blendShapeCount == mesh.blendShapeCount
+                   && candidate.name.Replace("(Clone)", "").Trim() == mesh.name.Replace("(Clone)", "").Trim();
+        }
+
+        /// <summary>
+        /// Whether <paramref name="replacement"/> keeps all blendshapes of <paramref name="original"/> by name at the same indices.
+        /// The game drives face/body expressions by blendshape index (FBSTargetInfo.PtnSet), so body and head swaps must keep them.
+        /// Additional blendshapes after the original ones are allowed.
+        /// </summary>
+        public static bool KeepsBlendShapes(Mesh original, SerializedMesh replacement, out string problem)
+        {
+            problem = null;
+            if (!original) return true;
+            int count = original.blendShapeCount;
+            if (replacement.BlendShapes.Count < count)
+            {
+                problem = $"original has {count} blendshapes, replacement only {replacement.BlendShapes.Count}";
+                return false;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                string name = original.GetBlendShapeName(i);
+                if (replacement.BlendShapes[i].Name != name)
+                {
+                    problem = $"blendshape {i} is '{replacement.BlendShapes[i].Name}' but the original has '{name}' there";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Applies all records whose renderer lies below <paramref name="parent"/> (used after something rebuilt part of the hierarchy).
+        /// </summary>
+        public void ApplyBelow(IEnumerable<MeshSwapRecord> records, Transform parent)
+        {
+            foreach (MeshSwapRecord record in records)
+            {
+                Renderer renderer = FindRenderer(record);
+                if (!renderer || !renderer.transform.IsChildOf(parent)) continue;
+                ApplyResult result = Apply(record);
+                if (result != ApplyResult.Applied && result != ApplyResult.AlreadyApplied && result != ApplyResult.InactiveOutfit)
+                    AssetImport.Logger.LogWarning($"Mesh swap {record} not applied: {result}");
+            }
         }
 
         internal static Mesh GetMesh(Renderer renderer)
