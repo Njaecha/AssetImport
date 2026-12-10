@@ -52,40 +52,10 @@ namespace AssetImport
                 return;
             }
             PluginData data = new PluginData();
+            var assets = LoadedObjects.Values.ToList();
 
-            var assets = new List<Asset>();
-            var sourceFiles = new List<AssetFile>();
-            var alreadySavedFiles = new List<string>();
-
-            foreach (Asset asset in LoadedObjects.Keys.Select(key => LoadedObjects[key]))
-            {
-                if (!alreadySavedFiles.Contains(asset.SourceFile))
-                {
-                    AssetFile sFile = new AssetFile();
-                    if (sFile.AutoFill(asset.SourceFile))
-                    {
-                        alreadySavedFiles.Add(asset.SourceFile);
-                        sourceFiles.Add(sFile);
-                    }
-                    List<string> additionalFiles = RamCacheUtility.GetFileAdditionalFileHashes(asset.SourceFile);
-                    if (!additionalFiles.IsNullOrEmpty())
-                    {
-                        additionalFiles.ForEach(file =>
-                        {
-                            AssetFile sFile2 = new AssetFile();
-                            if (sFile2.AutoFill(file))
-                            {
-                                alreadySavedFiles.Add(file);
-                                sourceFiles.Add(sFile2);
-                            }
-                        });
-                    }
-                }
-                assets.Add(asset);
-            }
-
-            data.data.Add("Version", (byte)3);
-            data.data.Add("Files", MessagePackSerializer.Serialize(sourceFiles));
+            data.data.Add("Version", AssetDataSerializer.CurrentVersion);
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(assets.Select(asset => asset.SourceFile))));
             data.data.Add("Assets", MessagePackSerializer.Serialize(assets));
 
             SetExtendedData(data);
@@ -106,118 +76,17 @@ namespace AssetImport
             if (operation == SceneOperationKind.Clear || operation == SceneOperationKind.Load) LoadedObjects.Clear();
             if (data == null || operation == SceneOperationKind.Clear) return;
 
-            byte version = 0;
-            if (data.data.TryGetValue("Version", out object versionS) && versionS != null)
+            byte version = AssetDataSerializer.GetVersion(data);
+
+            if (AssetDataSerializer.IsSupportedVersion(version))
             {
-                version = (byte)versionS;
-            }
+                // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
+                var filenameToHash = new Dictionary<string, string>();
 
-            // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
-            var filenameToHash = new Dictionary<string, string>();
+                if (!AssetDataSerializer.LoadFilesToCache(data, "Files", version, filenameToHash)) return;
 
-            if (version == 2 || version == 3) 
-            {
-                switch (version)
-                {
-                    // old AssetSource format
-                    case 2:
-                    {
-                        List<AssetSource> sourceFiles;
-                        if (data.data.TryGetValue("Files", out object filesSerialized) && filesSerialized != null)
-                        {
-                            sourceFiles = MessagePackSerializer.Deserialize<List<AssetSource>>((byte[])filesSerialized);
-                        }
-                        else
-                        {
-                            Logger.LogDebug("No sourceFiles found in extended data.");
-                            return;
-                        }
-                        Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                        foreach(AssetSource sourceFile in sourceFiles)
-                        {
-                            try 
-                            { 
-                                var extraFileHashes = new List<string>();
-                                // the order is important here! First load all extra files to cache then the main file
-                                for (int i = 0; i < sourceFile.ExtraFiles.Count; i++)
-                                {
-                                    byte[] extraFileData = sourceFile.ExtraFiles[i];
-                                    string extraFileName = sourceFile.ExtraFileNames[i];
-                                    string extraHash = RamCacheUtility.ToCache(extraFileData, extraFileName, null); // extra files do not have extra files themself
-                                    extraFileHashes.Add(extraHash);
-                                    filenameToHash.Add(extraFileName, extraHash);
-                                }
-                                // add to cache with reference to the extra files if there are any.
-                                string hash = RamCacheUtility.ToCache(sourceFile.File, sourceFile.FileName, extraFileHashes.IsNullOrEmpty() ? null : extraFileHashes);
-                                filenameToHash.Add(sourceFile.FileName, hash);
-
-                            } catch (Exception ex)
-                            {
-                                Logger.LogError("Error extracting file from scene: "+ ex.Message);
-                            }
-                        }
-                        sourceFiles.Clear(); // force garbage colleciton
-                        break;
-                    }
-                    // new AssetFile format
-                    case 3:
-                    {
-                        List<AssetFile> sourceFiles;
-                        if (data.data.TryGetValue("Files", out object filesSerialized) && filesSerialized != null)
-                        {
-                            sourceFiles = MessagePackSerializer.Deserialize<List<AssetFile>>((byte[])filesSerialized);
-                        }
-                        else
-                        {
-                            Logger.LogDebug("No sourceFiles found in extended data.");
-                            return;
-                        }
-                        Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                        foreach (AssetFile sourceFile in sourceFiles)
-                        {
-                            try
-                            {
-                                RamCacheUtility.ToCache(sourceFile);
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.LogError("Error extracting file from scene: " + ex.Message);
-                            }
-                        }
-                        sourceFiles.Clear(); // force garbage collection
-                        break;
-                    }
-                }
-
-                List<Asset> assets;
-                if (data.data.TryGetValue("Assets", out object assetsSerialized) && assetsSerialized != null)
-                {
-                    assets = MessagePackSerializer.Deserialize<List<Asset>>((byte[])assetsSerialized);
-                    if (version == 2) // replace asset.sourceFile with a Hash from the cache
-                    {
-                        var brokenAssets = new List<Asset>();
-                        assets.ForEach(asset =>
-                        {
-                            
-                            if (filenameToHash.TryGetValue(asset.SourceFile, out string hash))
-                            {
-                                asset.SourceFile = hash;
-                            }
-                            else
-                            {
-                                // should never happen since the file should have been in the loaded file
-                                Logger.LogError($"Asset with filename {asset.SourceFile} could not be updated to version 3 because there was no File with the name found in the cache! This asset will not be loaded!");
-                                brokenAssets.Add(asset);
-                            }
-                        });
-                        brokenAssets.ForEach(asset => assets.Remove(asset));
-                    }
-                }
-                else
-                {
-                    Logger.LogDebug("No assets found in extended data, aborting load...");
-                    return;
-                }
+                List<Asset> assets = AssetDataSerializer.ReadAssets(data, "Assets", version, filenameToHash);
+                if (assets == null) return;
 
                 foreach (Asset asset in assets)
                 {

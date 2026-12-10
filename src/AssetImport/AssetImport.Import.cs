@@ -664,7 +664,7 @@ namespace AssetImport
             }
             // Cleanup
             meshA_Positions.Release();
-            meshA_Positions.Release();
+            meshB_Positions.Release();
             delta_Positions.Release();
             meshA_Normals.Release();
             meshB_Normals.Release();

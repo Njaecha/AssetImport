@@ -159,6 +159,7 @@
   <ItemGroup>
     <Compile Include="AssetImport.AccessoryHelper.cs" />
     <Compile Include="AssetImport.Asset.cs" />
+    <Compile Include="AssetImport.AssetDataSerializer.cs" />
     <Compile Include="AssetImport.AssetSource.cs" />
     <Compile Include="AssetImport.BoneNode.cs" />
     <Compile Include="AssetImport.RAMCacheUtility.cs" />
