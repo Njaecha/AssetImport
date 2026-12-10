@@ -38,13 +38,17 @@ namespace AssetImport
             if (ItemMeshSwaps.TryGetValue(dicKey, out MeshSwapStore store)) return store;
             if (!create) return null;
             store = ItemMeshSwaps[dicKey] = new MeshSwapStore();
-            store.RecordRemoved += record =>
+            store.RecordRemoved += (record, reason) =>
             {
                 MeshSwapper swapper = GetSwapper(dicKey);
                 Renderer renderer = swapper?.FindRenderer(record);
-                try { swapper?.Restore(record); }
-                catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
-                MeshSwapApi.RaiseRemoved(swapper?.Context, renderer, record);
+                // a replaced record's renderer already shows the new swap
+                if (reason != MeshSwapRemovalReason.Replaced)
+                {
+                    try { swapper?.Restore(record); }
+                    catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
+                }
+                MeshSwapApi.RaiseRemoved(swapper?.Context, renderer, record, reason);
             };
             return store;
         }
@@ -81,7 +85,7 @@ namespace AssetImport
 
         /// <summary>
         /// Swaps the mesh of one renderer on a studio object and stores the swap.
-        /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
+        /// Replaces an earlier swap on the same renderer. If applying fails, nothing is stored and the earlier swap stays.
         /// </summary>
         internal static MeshSwapper.ApplyResult SetMeshSwap(ObjectCtrlInfo oci, Renderer renderer, SerializedMesh mesh, BlendShapeMode blendShapeMode, string ownerGuid, byte[] extraData,
             out MeshSwapRecord record, out string error)
@@ -122,15 +126,24 @@ namespace AssetImport
             };
 
             MeshSwapStore store = GetMeshSwaps(dicKey, true);
-            store.Set(record);
-            MeshSwapper.ApplyResult result = swapper.Apply(record);
+            MeshSwapRecord previous = store.Find(path, record.Owner);
+            MeshSwapper.ApplyResult result = swapper.Apply(record, notify: false);
             if (result != MeshSwapper.ApplyResult.Applied && result != MeshSwapper.ApplyResult.AlreadyApplied)
             {
-                MeshSwapRecord failed = record;
-                store.Remove(r => r == failed);
-                record = null;
                 error = $"the swap could not be applied: {result}";
+                record = null;
+                // applying may have taken the earlier swap off the renderer before failing
+                if (previous != null)
+                {
+                    MeshSwapper.ApplyResult restored = swapper.Apply(previous, notify: false);
+                    if (restored != MeshSwapper.ApplyResult.Applied && restored != MeshSwapper.ApplyResult.AlreadyApplied)
+                        Logger.LogWarning($"Mesh swap {previous} could not be put back after a failed replacement: {restored}");
+                }
+                return result;
             }
+
+            store.Set(record);
+            MeshSwapApi.RaiseApplied(swapper.Context, renderer, record, result);
             return result;
         }
 
@@ -143,7 +156,7 @@ namespace AssetImport
             MeshSwapper swapper = GetSwapper(oci.objectInfo.dicKey);
             if (store == null || swapper == null || !renderer) return false;
             string path = renderer.transform.GetPathFrom(swapper.Root);
-            return store.Remove(r => r.RendererPath == path) > 0;
+            return store.Remove(r => r.RendererPath == path, MeshSwapRemovalReason.Removed) > 0;
         }
 
         private static readonly ManualLogSource Logger = Main.Logger;

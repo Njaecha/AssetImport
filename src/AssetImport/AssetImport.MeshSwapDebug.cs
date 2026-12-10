@@ -30,7 +30,7 @@ namespace AssetImport
 
             MeshSwapApi.MeshSwapApplied += (s, e) => AssetImport.Logger.LogInfo($"[MeshSwapTest] applied {e.Swap} on {e.Renderer?.name}");
             MeshSwapApi.MeshSwapSkipped += (s, e) => AssetImport.Logger.LogWarning($"[MeshSwapTest] skipped {e.Swap}: {e.Status}");
-            MeshSwapApi.MeshSwapRemoved += (s, e) => AssetImport.Logger.LogInfo($"[MeshSwapTest] removed {e.Swap}");
+            MeshSwapApi.MeshSwapRemoved += (s, e) => AssetImport.Logger.LogInfo($"[MeshSwapTest] removed {e.Swap} ({e.RemovalReason})");
         }
 
         private void Update()

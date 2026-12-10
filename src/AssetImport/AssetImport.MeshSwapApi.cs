@@ -28,23 +28,31 @@ namespace AssetImport
     public static class MeshSwapApi
     {
         /// <summary>Increased when the API changes in a way callers need to know about.</summary>
-        public const int ApiVersion = 1;
+        public const int ApiVersion = 2;
 
         // ==== events ====
 
         /// <summary>A swap was applied to a renderer (on creation and on every reload that rebuilt the renderer's mesh).</summary>
         public static event EventHandler<MeshSwapEventArgs> MeshSwapApplied;
 
-        /// <summary>A stored swap could not be applied, see <see cref="MeshSwapEventArgs.Status"/> (e.g. the item underneath changed).</summary>
+        /// <summary>
+        /// A stored swap could not be applied, see <see cref="MeshSwapEventArgs.Status"/> (e.g. the item underneath changed).
+        /// The swap stays stored and may apply again later. Not raised for swaps of parts that aren't worn (outfit, head, uncensor).
+        /// </summary>
         public static event EventHandler<MeshSwapEventArgs> MeshSwapSkipped;
 
-        /// <summary>A swap was removed (by the API, or because its item was changed/replaced) and the original mesh restored where possible.</summary>
+        /// <summary>
+        /// A stored swap was removed, see <see cref="MeshSwapEventArgs.RemovalReason"/>. The original mesh was restored where possible,
+        /// except for <see cref="MeshSwapRemovalReason.Replaced"/> (raised before <see cref="MeshSwapApplied"/> of the new swap).
+        /// Not raised when a card or scene is (re)loaded.
+        /// </summary>
         public static event EventHandler<MeshSwapEventArgs> MeshSwapRemoved;
 
         // ==== characters ====
 
         /// <summary>
-        /// Replaces the mesh of a renderer on a character and stores the swap. Replaces an earlier swap on the same renderer.
+        /// Replaces the mesh of a renderer on a character and stores the swap. Replaces an earlier swap on the same renderer;
+        /// if the new swap fails, the earlier one stays in place.
         /// </summary>
         /// <param name="chaControl">The character.</param>
         /// <param name="renderer">A SkinnedMeshRenderer or MeshFilter+MeshRenderer below the character.</param>
@@ -227,18 +235,19 @@ namespace AssetImport
         }
 
         internal static void RaiseApplied(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status) =>
-            Raise(MeshSwapApplied, context, renderer, record, status);
+            Raise(MeshSwapApplied, context, renderer, record, status, null);
 
         internal static void RaiseSkipped(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status) =>
-            Raise(MeshSwapSkipped, context, renderer, record, status);
+            Raise(MeshSwapSkipped, context, renderer, record, status, null);
 
-        internal static void RaiseRemoved(object context, Renderer renderer, MeshSwapRecord record) =>
-            Raise(MeshSwapRemoved, context, renderer, record, MeshSwapper.ApplyResult.Applied);
+        internal static void RaiseRemoved(object context, Renderer renderer, MeshSwapRecord record, MeshSwapRemovalReason reason) =>
+            Raise(MeshSwapRemoved, context, renderer, record, MeshSwapper.ApplyResult.Applied, reason);
 
-        private static void Raise(EventHandler<MeshSwapEventArgs> handler, object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status)
+        private static void Raise(EventHandler<MeshSwapEventArgs> handler, object context, Renderer renderer, MeshSwapRecord record,
+            MeshSwapper.ApplyResult status, MeshSwapRemovalReason? reason)
         {
             if (handler == null) return;
-            var args = new MeshSwapEventArgs(context as ChaControl, context as ObjectCtrlInfo, renderer, new MeshSwapInfo(record, null), status);
+            var args = new MeshSwapEventArgs(context as ChaControl, context as ObjectCtrlInfo, renderer, new MeshSwapInfo(record, null), status, reason);
             foreach (Delegate d in handler.GetInvocationList())
             {
                 try
@@ -321,13 +330,15 @@ namespace AssetImport
 
     public class MeshSwapEventArgs : EventArgs
     {
-        internal MeshSwapEventArgs(ChaControl character, ObjectCtrlInfo studioObject, Renderer renderer, MeshSwapInfo swap, MeshSwapper.ApplyResult status)
+        internal MeshSwapEventArgs(ChaControl character, ObjectCtrlInfo studioObject, Renderer renderer, MeshSwapInfo swap, MeshSwapper.ApplyResult status,
+            MeshSwapRemovalReason? removalReason)
         {
             Character = character;
             StudioObject = studioObject;
             Renderer = renderer;
             Swap = swap;
             Status = status;
+            RemovalReason = removalReason;
         }
 
         /// <summary>The character, or null for studio objects.</summary>
@@ -336,12 +347,16 @@ namespace AssetImport
         /// <summary>The studio object, or null for characters.</summary>
         public ObjectCtrlInfo StudioObject { get; }
 
-        /// <summary>The renderer, if it exists.</summary>
+        /// <summary>The renderer, if it exists (null for parts that aren't worn).</summary>
         public Renderer Renderer { get; }
 
+        /// <summary>The swap. Its <see cref="MeshSwapInfo.Renderer"/> is not set in events, use <see cref="Renderer"/>.</summary>
         public MeshSwapInfo Swap { get; }
 
         /// <summary>For <see cref="MeshSwapApi.MeshSwapSkipped"/>: why the swap was not applied.</summary>
         public MeshSwapper.ApplyResult Status { get; }
+
+        /// <summary>For <see cref="MeshSwapApi.MeshSwapRemoved"/>: why the swap was removed. Null for the other events.</summary>
+        public MeshSwapRemovalReason? RemovalReason { get; }
     }
 }

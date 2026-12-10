@@ -39,8 +39,20 @@ They only apply while that is worn and come back when it is worn again. Changing
 | `GetOriginalMesh(target, renderer)` | The mesh before the swap (or the current mesh if not swapped) |
 | `GetSwapMesh(target, renderer)` | The stored swap mesh; do not modify or destroy it |
 | `GetGameDrivenBlendShapeCount(renderer)` | Leading blendshapes that must be kept with `Preserve` |
-| `MeshSwapApplied` / `MeshSwapSkipped` / `MeshSwapRemoved` | Events; `MeshSwapSkipped` carries the reason in `Status` |
+| `MeshSwapApplied` / `MeshSwapSkipped` / `MeshSwapRemoved` | Events, see below |
 | `ApiVersion` | Increased on API changes |
+
+### Events
+- `MeshSwapApplied`: on creation and whenever a reload rebuilt the renderer's mesh.
+- `MeshSwapSkipped`: a stored swap could not be applied (`Status`, e.g. `FingerprintMismatch`). It stays stored and may apply again later.
+  Swaps of parts that aren't worn (other outfit, other head, other uncensor) are simply inactive: no event.
+- `MeshSwapRemoved`: the swap is gone for good, `RemovalReason` says why:
+  `Removed` (`RemoveSwap`), `Replaced` (a new `SwapMesh` on the same renderer; raised right before `MeshSwapApplied` of the new swap,
+  the renderer is not restored), `ItemChanged` (the clothing piece or accessory underneath changed),
+  `Overwritten` (coordinate load, outfit/clothing copy or accessory transfer replaced the slot; other plugins replace their data for it too).
+  Not raised when a card or scene is (re)loaded.
+- In events, use `e.Renderer` (null for parts that aren't worn); `e.Swap.Renderer` is not set.
+- A `SwapMesh` that fails leaves an earlier swap on the renderer in place and raises no events.
 
 `ownerGuid` is your plugin's GUID, so you can find your swaps again. `extraData` is saved and loaded with the swap and belongs to you.
 

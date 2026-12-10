@@ -71,6 +71,27 @@ namespace AssetImport
     }
 
     /// <summary>
+    /// Why a stored swap went away, see <see cref="MeshSwapApi.MeshSwapRemoved"/>.
+    /// </summary>
+    public enum MeshSwapRemovalReason
+    {
+        /// <summary>RemoveSwap was called.</summary>
+        Removed,
+
+        /// <summary>A new swap was stored for the same renderer. The new one is already applied; the renderer is not restored.</summary>
+        Replaced,
+
+        /// <summary>The clothing piece or accessory underneath was changed.</summary>
+        ItemChanged,
+
+        /// <summary>
+        /// The slot's data was replaced as a whole (coordinate load, outfit or clothing copy, accessory transfer onto it).
+        /// Other plugins replace their own data for that slot in the same operation.
+        /// </summary>
+        Overwritten
+    }
+
+    /// <summary>
     /// Owner-aware collection of <see cref="MeshSwapRecord"/>s for one character or studio item.
     /// Implements the bookkeeping for outfit loads, clothing/accessory copies, transfers and kind changes.
     /// </summary>
@@ -82,7 +103,7 @@ namespace AssetImport
         /// Called for every record that is removed (replaced, deleted, its item changed),
         /// so the swap can be undone on the renderer.
         /// </summary>
-        public event Action<MeshSwapRecord> RecordRemoved;
+        public event Action<MeshSwapRecord, MeshSwapRemovalReason> RecordRemoved;
 
         public IList<MeshSwapRecord> Records => _records.AsReadOnly();
 
@@ -90,7 +111,7 @@ namespace AssetImport
 
         public void Clear(bool notify = false)
         {
-            if (notify) _records.ForEach(r => RecordRemoved?.Invoke(r));
+            if (notify) _records.ForEach(r => RecordRemoved?.Invoke(r, MeshSwapRemovalReason.Overwritten));
             _records.Clear();
         }
 
@@ -99,7 +120,7 @@ namespace AssetImport
         /// </summary>
         public void Set(MeshSwapRecord record)
         {
-            Remove(r => r.RendererPath == record.RendererPath && OwnerUtils.SameOwner(r.Owner, record.Owner));
+            Remove(r => r.RendererPath == record.RendererPath && OwnerUtils.SameOwner(r.Owner, record.Owner), MeshSwapRemovalReason.Replaced);
             _records.Add(record);
         }
 
@@ -120,12 +141,12 @@ namespace AssetImport
 
         public List<MeshSwapRecord> FindAll(Predicate<MeshSwapRecord> match) => _records.FindAll(match);
 
-        public int Remove(Predicate<MeshSwapRecord> match)
+        public int Remove(Predicate<MeshSwapRecord> match, MeshSwapRemovalReason reason)
         {
             return _records.RemoveAll(r =>
             {
                 if (!match(r)) return false;
-                RecordRemoved?.Invoke(r);
+                RecordRemoved?.Invoke(r, reason);
                 return true;
             });
         }
@@ -134,7 +155,7 @@ namespace AssetImport
         public List<MeshSwapRecord> ForOutfit(int outfitSlot) => FindAll(r => OwnerUtils.IsInOutfit(r.Owner, outfitSlot));
 
         /// <summary>Removes everything belonging to the given outfit slot (an outfit is being replaced).</summary>
-        public int RemoveOutfit(int outfitSlot) => Remove(r => OwnerUtils.IsInOutfit(r.Owner, outfitSlot));
+        public int RemoveOutfit(int outfitSlot) => Remove(r => OwnerUtils.IsInOutfit(r.Owner, outfitSlot), MeshSwapRemovalReason.Overwritten);
 
         /// <summary>
         /// Adds records loaded from a coordinate into <paramref name="outfitSlot"/>, which can differ from the slot they were saved from.
@@ -148,11 +169,11 @@ namespace AssetImport
             }
         }
 
-        public int RemoveClothing(int outfitSlot, int kind) => Remove(r =>
-            r.Owner is Owner.Clothing c && c.OutfitSlot == outfitSlot && (int)c.ClothesKind == kind);
+        public int RemoveClothing(int outfitSlot, int kind, MeshSwapRemovalReason reason) => Remove(r =>
+            r.Owner is Owner.Clothing c && c.OutfitSlot == outfitSlot && (int)c.ClothesKind == kind, reason);
 
-        public int RemoveAccessory(int outfitSlot, int slot) => Remove(r =>
-            r.Owner is Owner.Accessory a && a.OutfitSlot == outfitSlot && a.AccessorySlot == slot);
+        public int RemoveAccessory(int outfitSlot, int slot, MeshSwapRemovalReason reason) => Remove(r =>
+            r.Owner is Owner.Accessory a && a.OutfitSlot == outfitSlot && a.AccessorySlot == slot, reason);
 
         /// <summary>
         /// Clothing pieces <paramref name="kinds"/> were copied from one outfit slot to another.
@@ -160,7 +181,7 @@ namespace AssetImport
         /// </summary>
         public void CopyClothing(int sourceOutfit, int destinationOutfit, ICollection<int> kinds)
         {
-            Remove(r => r.Owner is Owner.Clothing c && c.OutfitSlot == destinationOutfit && kinds.Contains((int)c.ClothesKind));
+            Remove(r => r.Owner is Owner.Clothing c && c.OutfitSlot == destinationOutfit && kinds.Contains((int)c.ClothesKind), MeshSwapRemovalReason.Overwritten);
             foreach (MeshSwapRecord r in FindAll(r => r.Owner is Owner.Clothing c && c.OutfitSlot == sourceOutfit && kinds.Contains((int)c.ClothesKind)))
             {
                 var c = (Owner.Clothing)r.Owner;
@@ -173,7 +194,7 @@ namespace AssetImport
         /// </summary>
         public void CopyAccessories(int sourceOutfit, int destinationOutfit, ICollection<int> slots)
         {
-            Remove(r => r.Owner is Owner.Accessory a && a.OutfitSlot == destinationOutfit && slots.Contains(a.AccessorySlot));
+            Remove(r => r.Owner is Owner.Accessory a && a.OutfitSlot == destinationOutfit && slots.Contains(a.AccessorySlot), MeshSwapRemovalReason.Overwritten);
             foreach (MeshSwapRecord r in FindAll(r => r.Owner is Owner.Accessory a && a.OutfitSlot == sourceOutfit && slots.Contains(a.AccessorySlot)))
             {
                 var a = (Owner.Accessory)r.Owner;
@@ -189,7 +210,7 @@ namespace AssetImport
         /// <param name="destinationPrefix">Path of the destination slot object.</param>
         public void TransferAccessory(int outfitSlot, int sourceSlot, int destinationSlot, string sourcePrefix, string destinationPrefix)
         {
-            RemoveAccessory(outfitSlot, destinationSlot);
+            RemoveAccessory(outfitSlot, destinationSlot, MeshSwapRemovalReason.Overwritten);
             foreach (MeshSwapRecord r in FindAll(r => r.Owner is Owner.Accessory a && a.OutfitSlot == outfitSlot && a.AccessorySlot == sourceSlot))
             {
                 if (sourcePrefix == null || destinationPrefix == null || !r.RendererPath.StartsWith(sourcePrefix))

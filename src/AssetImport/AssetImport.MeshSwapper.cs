@@ -110,9 +110,9 @@ namespace AssetImport
 
         /// <summary>
         /// Applies a swap. Idempotent: a renderer that already shows this swap (or another plugin's copy of it) is left alone.
-        /// Raises <see cref="MeshSwapApi.MeshSwapApplied"/> / <see cref="MeshSwapApi.MeshSwapSkipped"/>.
+        /// Raises <see cref="MeshSwapApi.MeshSwapApplied"/> / <see cref="MeshSwapApi.MeshSwapSkipped"/> unless <paramref name="notify"/> is false.
         /// </summary>
-        public ApplyResult Apply(MeshSwapRecord record)
+        public ApplyResult Apply(MeshSwapRecord record, bool notify = true)
         {
             ApplyResult result;
             try
@@ -124,6 +124,7 @@ namespace AssetImport
                 AssetImport.Logger.LogError($"Mesh swap {record} failed: {ex}");
                 result = ApplyResult.Exception;
             }
+            if (!notify) return result;
             switch (result)
             {
                 case ApplyResult.Applied:

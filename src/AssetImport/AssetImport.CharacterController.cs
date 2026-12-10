@@ -44,12 +44,16 @@ namespace AssetImport
                 if (_swapper != null) return _swapper;
                 _swapper = new MeshSwapper(ChaControl.transform, ChaControl);
                 // whenever a record goes away (replaced, item changed, outfit overwritten), undo it on the renderer
-                MeshSwaps.RecordRemoved += record =>
+                MeshSwaps.RecordRemoved += (record, reason) =>
                 {
                     Renderer renderer = _swapper.IsActive(record) ? _swapper.FindRenderer(record) : null;
-                    try { _swapper.Restore(record); }
-                    catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
-                    MeshSwapApi.RaiseRemoved(ChaControl, renderer, record);
+                    // a replaced record's renderer already shows the new swap
+                    if (reason != MeshSwapRemovalReason.Replaced)
+                    {
+                        try { _swapper.Restore(record); }
+                        catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
+                    }
+                    MeshSwapApi.RaiseRemoved(ChaControl, renderer, record, reason);
                 };
                 return _swapper;
             }
@@ -111,7 +115,7 @@ namespace AssetImport
 
         internal void AccessoryChangeEvent(int slot)
         {
-            MeshSwaps.RemoveAccessory(ChaControl.fileStatus.coordinateType, slot);
+            MeshSwaps.RemoveAccessory(ChaControl.fileStatus.coordinateType, slot, MeshSwapRemovalReason.ItemChanged);
             if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) return;
             if (loadedObjects[ChaControl.fileStatus.coordinateType].ContainsKey(slot))
             {
@@ -203,7 +207,7 @@ namespace AssetImport
 
         internal void ClothingChangedEvent(int kind)
         {
-            MeshSwaps.RemoveClothing(ChaControl.fileStatus.coordinateType, kind);
+            MeshSwaps.RemoveClothing(ChaControl.fileStatus.coordinateType, kind, MeshSwapRemovalReason.ItemChanged);
         }
 
         protected override void OnCardBeingSaved(GameMode currentGameMode)
@@ -378,10 +382,11 @@ namespace AssetImport
 
             // the parts being loaded are overwritten, drop what was on them before
             if (loadClothes)
-                MeshSwaps.Remove(swap => swap.Owner is Owner.Clothing c && c.OutfitSlot == cSet);
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Clothing c && c.OutfitSlot == cSet, MeshSwapRemovalReason.Overwritten);
             if (loadAccessories)
             {
-                MeshSwaps.Remove(swap => swap.Owner is Owner.Accessory a && a.OutfitSlot == cSet && (!cMode || cloImportAccessories.Contains(a.AccessorySlot)));
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Accessory a && a.OutfitSlot == cSet && (!cMode || cloImportAccessories.Contains(a.AccessorySlot)),
+                    MeshSwapRemovalReason.Overwritten);
 
                 if (loadedObjects.ContainsKey(cSet) && !cMode)
                 {
@@ -500,7 +505,7 @@ namespace AssetImport
 
         /// <summary>
         /// Swaps the mesh of one renderer on this character and stores the swap.
-        /// Replaces an earlier swap on the same renderer. The record is discarded again if applying fails.
+        /// Replaces an earlier swap on the same renderer. If applying fails, nothing is stored and the earlier swap stays.
         /// </summary>
         internal MeshSwapper.ApplyResult SetMeshSwap(Renderer renderer, SerializedMesh mesh, BlendShapeMode blendShapeMode, string ownerGuid, byte[] extraData,
             out MeshSwapRecord record, out string error)
@@ -541,15 +546,24 @@ namespace AssetImport
                 ExtraData = extraData
             };
 
-            MeshSwaps.Set(record);
-            MeshSwapper.ApplyResult result = Swapper.Apply(record);
+            MeshSwapRecord previous = MeshSwaps.Find(path, owner);
+            MeshSwapper.ApplyResult result = Swapper.Apply(record, notify: false);
             if (result != MeshSwapper.ApplyResult.Applied && result != MeshSwapper.ApplyResult.AlreadyApplied)
             {
-                MeshSwapRecord failed = record;
-                MeshSwaps.Remove(r => r == failed);
-                record = null;
                 error = $"the swap could not be applied: {result}";
+                record = null;
+                // applying may have taken the earlier swap off the renderer before failing
+                if (previous != null)
+                {
+                    MeshSwapper.ApplyResult restored = Swapper.Apply(previous, notify: false);
+                    if (restored != MeshSwapper.ApplyResult.Applied && restored != MeshSwapper.ApplyResult.AlreadyApplied)
+                        Logger.LogWarning($"Mesh swap {previous} could not be put back after a failed replacement: {restored}");
+                }
+                return result;
             }
+
+            MeshSwaps.Set(record);
+            MeshSwapApi.RaiseApplied(ChaControl, renderer, record, result);
             return result;
         }
 
@@ -561,7 +575,7 @@ namespace AssetImport
             if (!renderer) return false;
             string path = renderer.transform.GetPathFrom(ChaControl.transform);
             IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
-            return MeshSwaps.Remove(r => r.RendererPath == path && OwnerUtils.SameOwner(r.Owner, owner)) > 0;
+            return MeshSwaps.Remove(r => r.RendererPath == path && OwnerUtils.SameOwner(r.Owner, owner), MeshSwapRemovalReason.Removed) > 0;
         }
 
         /// <summary>
