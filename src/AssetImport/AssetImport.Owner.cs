@@ -14,6 +14,7 @@ namespace AssetImport
     [Union(1, typeof(Owner.ItemOrBodyOrDefault))]
     [Union(2, typeof(Owner.Clothing))]
     [Union(3, typeof(Owner.Accessory))]
+    [Union(4, typeof(Owner.Head))]
     public interface IOwner { }
 
     public static class Owner
@@ -25,8 +26,7 @@ namespace AssetImport
         public class Unknown : IOwner { }
 
         /// <summary>
-        /// Belongs to the whole studio item or to the character itself (body, face, hair).
-        /// Not tied to an outfit slot.
+        /// Belongs to the whole studio item or to the character itself (body, hair). Not tied to an outfit slot.
         /// </summary>
         [MessagePackObject]
         public class ItemOrBodyOrDefault : IOwner { }
@@ -66,6 +66,23 @@ namespace AssetImport
                 OutfitSlot = outfitSlot;
             }
         }
+
+        /// <summary>
+        /// Belongs to a specific head (renderers below ChaControl.objHead); only active while that head is worn.
+        /// </summary>
+        [MessagePackObject]
+        public class Head : IOwner
+        {
+            /// <summary>Asset bundle and asset of the head (stable across sessions, unlike Sideloader-resolved head IDs).</summary>
+            [Key(0)] public string HeadKey;
+
+            public Head() { } // for MessagePack
+
+            public Head(string headKey)
+            {
+                HeadKey = headKey;
+            }
+        }
     }
 
     /// <summary>
@@ -88,7 +105,12 @@ namespace AssetImport
 
             Component c = GetRelevantComponentInParent(rendererTransform);
 
-            if (!c || c is ChaControl) return new Owner.ItemOrBodyOrDefault();
+            if (!c || c is ChaControl)
+            {
+                if (chaCtrl.objHead && rendererTransform.IsChildOf(chaCtrl.objHead.transform))
+                    return new Owner.Head(GetHeadKey(chaCtrl));
+                return new Owner.ItemOrBodyOrDefault();
+            }
 
             if (c is ChaClothesComponent clothes)
             {
@@ -135,17 +157,19 @@ namespace AssetImport
                 case Owner.Clothing clothing: return new Owner.Clothing(clothing.ClothesKind, outfitSlot);
                 case Owner.Accessory accessory: return new Owner.Accessory(accessory.AccessorySlot, outfitSlot);
                 case Owner.ItemOrBodyOrDefault _: return new Owner.ItemOrBodyOrDefault();
+                case Owner.Head head: return new Owner.Head(head.HeadKey);
                 default: return new Owner.Unknown();
             }
         }
 
         /// <summary>
-        /// Whether something with this owner may be applied on the character in its current state,
-        /// i.e. it does not belong to an outfit slot that is not currently worn.
+        /// Whether something with this owner may be applied on the character in its current state:
+        /// its outfit slot or head is currently worn.
         /// </summary>
         public static bool IsOwnerActive(Transform root, IOwner owner)
         {
             ChaControl chaCtrl = root.GetComponent<ChaControl>();
+            if (owner is Owner.Head head) return !chaCtrl || GetHeadKey(chaCtrl) == head.HeadKey;
             int? outfitSlot = GetOutfitSlot(owner);
             if (outfitSlot == null || !chaCtrl) return true;
             return chaCtrl.fileStatus.coordinateType == outfitSlot.Value;
@@ -168,6 +192,8 @@ namespace AssetImport
                 case Owner.Accessory accessoryA:
                     var accessoryB = (Owner.Accessory)b;
                     return accessoryA.OutfitSlot == accessoryB.OutfitSlot && accessoryA.AccessorySlot == accessoryB.AccessorySlot;
+                case Owner.Head headA:
+                    return headA.HeadKey == ((Owner.Head)b).HeadKey;
                 default:
                     // ItemOrBodyOrDefault and Unknown carry no data
                     return true;
@@ -183,6 +209,7 @@ namespace AssetImport
             {
                 case Owner.Clothing clothing: return $"outfit {clothing.OutfitSlot}, {clothing.ClothesKind}";
                 case Owner.Accessory accessory: return $"outfit {accessory.OutfitSlot}, acc slot {accessory.AccessorySlot}";
+                case Owner.Head head: return $"head {head.HeadKey}";
                 case Owner.ItemOrBodyOrDefault _: return "body/item";
                 case Owner.Unknown _: return "not yet resolved";
                 default: return "unknown";
@@ -203,6 +230,16 @@ namespace AssetImport
                 sb.Insert(0, t.name + "/");
             }
             return null;
+        }
+
+        /// <summary>
+        /// Identifies the head the character currently wears by its asset bundle and asset, null if unknown.
+        /// </summary>
+        public static string GetHeadKey(ChaControl chaCtrl)
+        {
+            ListInfoBase info = chaCtrl ? chaCtrl.infoHead : null;
+            if (info == null) return null;
+            return info.GetInfo(ChaListDefine.KeyType.MainAB) + "|" + info.GetInfo(ChaListDefine.KeyType.MainData);
         }
 
         private static Component GetRelevantComponentInParent(Transform t)

@@ -487,7 +487,7 @@ namespace AssetImport
                         Logger.LogDebug($"Mesh swap applied: {swap}");
                         break;
                     case MeshSwapper.ApplyResult.AlreadyApplied:
-                    case MeshSwapper.ApplyResult.InactiveOutfit:
+                    case MeshSwapper.ApplyResult.InactiveOwner:
                         break;
                     default:
                         Logger.LogWarning($"Mesh swap {swap} not applied: {result}");

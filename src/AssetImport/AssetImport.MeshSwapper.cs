@@ -30,7 +30,7 @@ namespace AssetImport
         {
             Applied,
             AlreadyApplied,
-            InactiveOutfit,
+            InactiveOwner,
             RendererNotFound,
             MeshDataMissing,
             FingerprintMismatch,
@@ -120,7 +120,7 @@ namespace AssetImport
                     MeshSwapApi.RaiseApplied(Context, FindRenderer(record), record, result);
                     break;
                 case ApplyResult.AlreadyApplied:
-                case ApplyResult.InactiveOutfit:
+                case ApplyResult.InactiveOwner:
                 case ApplyResult.RendererNotFound: // part not loaded (yet); not worth an event
                     break;
                 default:
@@ -140,7 +140,7 @@ namespace AssetImport
 
             if (record.Owner is Owner.Unknown || record.Owner == null)
                 record.Owner = OwnerUtils.ResolveOwner(_root, renderer.transform);
-            if (!OwnerUtils.IsOwnerActive(_root, record.Owner)) return ApplyResult.InactiveOutfit;
+            if (!OwnerUtils.IsOwnerActive(_root, record.Owner)) return ApplyResult.InactiveOwner;
 
             if (!(renderer is SkinnedMeshRenderer) && !renderer.GetComponent<MeshFilter>()) return ApplyResult.UnsupportedRenderer;
 
@@ -437,7 +437,7 @@ namespace AssetImport
                 Renderer renderer = FindRenderer(record);
                 if (!renderer || !renderer.transform.IsChildOf(parent)) continue;
                 ApplyResult result = Apply(record);
-                if (result != ApplyResult.Applied && result != ApplyResult.AlreadyApplied && result != ApplyResult.InactiveOutfit)
+                if (result != ApplyResult.Applied && result != ApplyResult.AlreadyApplied && result != ApplyResult.InactiveOwner)
                     AssetImport.Logger.LogWarning($"Mesh swap {record} not applied: {result}");
             }
         }
