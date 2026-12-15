@@ -259,7 +259,6 @@
     <Compile Include="AssetImport.InfoWindow.cs" />
     <Compile Include="AssetImport.MeshPacking.cs" />
     <Compile Include="AssetImport.MeshSwapApi.cs" />
-    <Compile Include="AssetImport.MeshSwapDebug.cs" />
     <Compile Include="AssetImport.MeshSwapRecord.cs" />
     <Compile Include="AssetImport.MeshSwapper.cs" />
     <Compile Include="AssetImport.Owner.cs" />

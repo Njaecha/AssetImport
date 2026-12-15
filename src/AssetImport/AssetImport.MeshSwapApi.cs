@@ -234,14 +234,23 @@ namespace AssetImport
             }
         }
 
-        internal static void RaiseApplied(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status) =>
+        internal static void RaiseApplied(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status)
+        {
+            AssetImport.LogVerbose($"Mesh swap {record} applied on {(renderer ? renderer.name : "?")}");
             Raise(MeshSwapApplied, context, renderer, record, status, null);
+        }
 
-        internal static void RaiseSkipped(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status) =>
+        internal static void RaiseSkipped(object context, Renderer renderer, MeshSwapRecord record, MeshSwapper.ApplyResult status)
+        {
+            AssetImport.LogVerbose($"Mesh swap {record} skipped: {status}");
             Raise(MeshSwapSkipped, context, renderer, record, status, null);
+        }
 
-        internal static void RaiseRemoved(object context, Renderer renderer, MeshSwapRecord record, MeshSwapRemovalReason reason) =>
+        internal static void RaiseRemoved(object context, Renderer renderer, MeshSwapRecord record, MeshSwapRemovalReason reason)
+        {
+            AssetImport.LogVerbose($"Mesh swap {record} removed: {reason}");
             Raise(MeshSwapRemoved, context, renderer, record, MeshSwapper.ApplyResult.Applied, reason);
+        }
 
         private static void Raise(EventHandler<MeshSwapEventArgs> handler, object context, Renderer renderer, MeshSwapRecord record,
             MeshSwapper.ApplyResult status, MeshSwapRemovalReason? reason)

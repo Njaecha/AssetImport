@@ -34,11 +34,20 @@ namespace AssetImport
         internal static ConfigEntry<KeyboardShortcut> hotkey;
         internal static ConfigEntry<string> defaultDir;
         internal static ConfigEntry<bool> dumpAssets;
+        internal static ConfigEntry<bool> verboseLogging;
 
         // current import
         internal static LoadProcess currentLoadProcess;
 
         internal static ComputeShader vertexDeltaComputeShader;
+
+        /// <summary>
+        /// Debug log that is only written with the Verbose Logging config enabled.
+        /// </summary>
+        internal static void LogVerbose(string message)
+        {
+            if (verboseLogging != null && verboseLogging.Value) Logger.LogDebug(message);
+        }
 
         void Awake()
         {
@@ -48,11 +57,10 @@ namespace AssetImport
             hotkey = Config.Bind("_General_", "Hotkey", defaultShortcut, "Press this key to open the UI");
             defaultDir = Config.Bind("_General_", "Default Directory", "C:", "The default directory of the file dialogue.");
             dumpAssets = Config.Bind("Backend", "Dump Assets", false, "Dumps assets to /UserData/AssetImport/ when loading a card with assets.");
+            verboseLogging = Config.Bind("Backend", "Verbose Logging", false,
+                "Logs mesh swaps being applied, skipped and removed at Debug level. Helps when reporting problems; needs Debug enabled in BepInEx's log levels.");
 
             UI = this.GetOrAddComponent<AssetUI>();
-#if DEBUG
-            MeshSwapDebug.Init(this);
-#endif
 
             // custom controllers and hooks
             Harmony harmony = Harmony.CreateAndPatchAll(typeof(Hooks), null);
