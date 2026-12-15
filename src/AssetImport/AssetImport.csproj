@@ -256,6 +256,7 @@
     <Compile Include="AssetImport.cs" />
     <Compile Include="AssetImport.Hooks.cs" />
     <Compile Include="AssetImport.Import.cs" />
+    <Compile Include="AssetImport.InfoWindow.cs" />
     <Compile Include="AssetImport.MeshPacking.cs" />
     <Compile Include="AssetImport.MeshSwapApi.cs" />
     <Compile Include="AssetImport.MeshSwapDebug.cs" />

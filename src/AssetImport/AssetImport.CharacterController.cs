@@ -27,12 +27,18 @@ namespace AssetImport
     {
         private readonly Dictionary<int, Dictionary<int, Asset>> loadedObjects = new Dictionary<int, Dictionary<int, Asset>>();
 
+        /// <summary>Imported accessories by outfit slot and accessory slot (read-only use, e.g. the info window).</summary>
+        internal Dictionary<int, Dictionary<int, Asset>> LoadedObjects => loadedObjects;
+
         /// <summary>
         /// Renderers on this character whose mesh was swapped through the API.
         /// </summary>
         internal readonly MeshSwapStore MeshSwaps = new MeshSwapStore();
 
         private MeshSwapper _swapper;
+
+        /// <summary>The swapper if it was created already, without creating it.</summary>
+        internal MeshSwapper ExistingSwapper => _swapper;
 
         /// <summary>
         /// Applies/restores <see cref="MeshSwaps"/> on this character's renderers.

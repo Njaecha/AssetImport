@@ -59,7 +59,10 @@ namespace AssetImport
                 return;
             }
             if (KoikatuAPI.GetCurrentGameMode() != GameMode.Studio && KoikatuAPI.GetCurrentGameMode() != GameMode.Maker)
+            {
                 UIActive = false;
+                InfoWindow.Visible = false;
+            }
     
         }
 
@@ -71,6 +74,7 @@ namespace AssetImport
                 MainWindowRect = GUI.Window(33361, MainWindowRect, WindowFunction, "Asset Import v" + Main.Version);
                 KKAPI.Utilities.IMGUIUtils.EatInputInRect(MainWindowRect);
             }
+            InfoWindow.Draw();
             if (PreloadUI)
             {
                 PreloadWindowRect = GUI.Window(
@@ -176,7 +180,10 @@ namespace AssetImport
             }
             GUI.enabled = true;
 
-            MainWindowRect.height = y + 40;
+            if (GUI.Button(new Rect(10, y += 35, 220, 22), InfoWindow.Visible ? "Hide imports & swaps" : "Show imports & swaps"))
+                InfoWindow.Visible = !InfoWindow.Visible;
+
+            MainWindowRect.height = y + 32;
 
             GUI.DragWindow();
         }

@@ -25,6 +25,9 @@ namespace AssetImport
     {
         private static readonly Dictionary<int, Asset> LoadedObjects = new Dictionary<int, Asset>();
 
+        /// <summary>Imported items by dicKey (read-only use, e.g. the info window).</summary>
+        internal static Dictionary<int, Asset> Assets => LoadedObjects;
+
         /// <summary>
         /// Mesh swaps on studio objects (not characters, those are handled by <see cref="AssetCharaController"/>), keyed by the object's dicKey.
         /// Renderer paths are relative to the object's guideObject.transformTarget.
@@ -65,6 +68,9 @@ namespace AssetImport
             swapper?.Reset();
             return ItemSwappers[dicKey] = new MeshSwapper(root, oci);
         }
+
+        /// <summary>The swapper of a studio object if it was created already, without creating or resetting it.</summary>
+        internal static MeshSwapper ExistingSwapper(int dicKey) => ItemSwappers.TryGetValue(dicKey, out MeshSwapper swapper) ? swapper : null;
 
         /// <summary>
         /// Applies all mesh swaps of a studio object.
