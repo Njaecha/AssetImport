@@ -179,6 +179,21 @@ namespace AssetImport
         }
 
         /// <summary>
+        /// Name, size and additional file hashes of a cached file, without logging if it is missing.
+        /// </summary>
+        internal static bool TryGetFileInfo(string hash, out string fileName, out int size, out List<string> additionalHashes)
+        {
+            fileName = null;
+            size = 0;
+            additionalHashes = null;
+            if (hash == null || !BlobStorage.TryGetValue(hash, out Tuple<string, byte[], List<string>> file)) return false;
+            fileName = file.Item1;
+            size = file.Item2?.Length ?? 0;
+            additionalHashes = file.Item3;
+            return true;
+        }
+
+        /// <summary>
         /// Returns the list of additional file hashes belonging to a file in the RAM cache, identified by its hash.
         /// </summary>
         /// <param name="hash"></param>

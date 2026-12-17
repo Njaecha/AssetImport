@@ -17,12 +17,13 @@ namespace AssetImport
     [BepInDependency(KoikatuAPI.GUID, KoikatuAPI.VersionConst)]
     [BepInDependency(KK_Plugins.MaterialEditor.MaterialEditorPlugin.PluginGUID, KK_Plugins.MaterialEditor.MaterialEditorPlugin.PluginVersion)]
     [BepInDependency(KK_Plugins.DynamicBoneEditor.Plugin.PluginGUID, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(KK_Plugins.UncensorSelector.GUID, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("LoadFileLmitedFix")]
     public class AssetImport : BaseUnityPlugin
     {
         public const string PluginName = "KKS_AssetImport";
         public const string GUID = "org.njaecha.plugins.assetimport";
-        public const string Version = "4.0.2";
+        public const string Version = "5.0.0";
 
         internal new static ManualLogSource Logger;
         internal static AssetSceneController asc;
@@ -33,11 +34,20 @@ namespace AssetImport
         internal static ConfigEntry<KeyboardShortcut> hotkey;
         internal static ConfigEntry<string> defaultDir;
         internal static ConfigEntry<bool> dumpAssets;
+        internal static ConfigEntry<bool> verboseLogging;
 
         // current import
         internal static LoadProcess currentLoadProcess;
 
         internal static ComputeShader vertexDeltaComputeShader;
+
+        /// <summary>
+        /// Debug log that is only written with the Verbose Logging config enabled.
+        /// </summary>
+        internal static void LogVerbose(string message)
+        {
+            if (verboseLogging != null && verboseLogging.Value) Logger.LogDebug(message);
+        }
 
         void Awake()
         {
@@ -47,6 +57,8 @@ namespace AssetImport
             hotkey = Config.Bind("_General_", "Hotkey", defaultShortcut, "Press this key to open the UI");
             defaultDir = Config.Bind("_General_", "Default Directory", "C:", "The default directory of the file dialogue.");
             dumpAssets = Config.Bind("Backend", "Dump Assets", false, "Dumps assets to /UserData/AssetImport/ when loading a card with assets.");
+            verboseLogging = Config.Bind("Backend", "Verbose Logging", false,
+                "Logs mesh swaps being applied, skipped and removed at Debug level. Helps when reporting problems; needs Debug enabled in BepInEx's log levels.");
 
             UI = this.GetOrAddComponent<AssetUI>();
 

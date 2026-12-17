@@ -26,6 +26,44 @@ namespace AssetImport
     class AssetCharaController : CharaCustomFunctionController
     {
         private readonly Dictionary<int, Dictionary<int, Asset>> loadedObjects = new Dictionary<int, Dictionary<int, Asset>>();
+
+        /// <summary>Imported accessories by outfit slot and accessory slot (read-only use, e.g. the info window).</summary>
+        internal Dictionary<int, Dictionary<int, Asset>> LoadedObjects => loadedObjects;
+
+        /// <summary>
+        /// Renderers on this character whose mesh was swapped through the API.
+        /// </summary>
+        internal readonly MeshSwapStore MeshSwaps = new MeshSwapStore();
+
+        private MeshSwapper _swapper;
+
+        /// <summary>The swapper if it was created already, without creating it.</summary>
+        internal MeshSwapper ExistingSwapper => _swapper;
+
+        /// <summary>
+        /// Applies/restores <see cref="MeshSwaps"/> on this character's renderers.
+        /// </summary>
+        internal MeshSwapper Swapper
+        {
+            get
+            {
+                if (_swapper != null) return _swapper;
+                _swapper = new MeshSwapper(ChaControl.transform, ChaControl);
+                // whenever a record goes away (replaced, item changed, outfit overwritten), undo it on the renderer
+                MeshSwaps.RecordRemoved += (record, reason) =>
+                {
+                    Renderer renderer = _swapper.IsActive(record) ? _swapper.FindRenderer(record) : null;
+                    // a replaced record's renderer already shows the new swap
+                    if (reason != MeshSwapRemovalReason.Replaced)
+                    {
+                        try { _swapper.Restore(record); }
+                        catch (Exception ex) { Logger.LogError($"Restoring mesh swap {record} failed: {ex}"); }
+                    }
+                    MeshSwapApi.RaiseRemoved(ChaControl, renderer, record, reason);
+                };
+                return _swapper;
+            }
+        }
         
         private readonly ManualLogSource Logger = Main.Logger;
 
@@ -83,6 +121,7 @@ namespace AssetImport
 
         internal void AccessoryChangeEvent(int slot)
         {
+            MeshSwaps.RemoveAccessory(ChaControl.fileStatus.coordinateType, slot, MeshSwapRemovalReason.ItemChanged);
             if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) return;
             if (loadedObjects[ChaControl.fileStatus.coordinateType].ContainsKey(slot))
             {
@@ -93,6 +132,7 @@ namespace AssetImport
         internal void AccessoryTransferedEvent(int source, int destination)
         {
             int cSet = ChaControl.fileStatus.coordinateType;
+            StartCoroutine(TransferMeshSwapsDelayed(cSet, source, destination));
             if (!loadedObjects.ContainsKey(cSet)) return;
             Logger.LogDebug("Accessory Transfer Event");
             if (loadedObjects[cSet].ContainsKey(source))
@@ -115,8 +155,18 @@ namespace AssetImport
             }
         }
 
+        private IEnumerator TransferMeshSwapsDelayed(int cSet, int source, int destination)
+        {
+            // wait one frame for the destination accessory to be created, its path is needed
+            yield return null;
+            string sourcePrefix = ChaControl.GetAccessoryComponent(source)?.transform.GetPathFrom(ChaControl.transform);
+            string destinationPrefix = ChaControl.GetAccessoryComponent(destination)?.transform.GetPathFrom(ChaControl.transform);
+            MeshSwaps.TransferAccessory(cSet, source, destination, sourcePrefix, destinationPrefix);
+        }
+
         internal void AccessoryCopiedEvent(int source, int destination, IEnumerable<int> slots)
         {
+            MeshSwaps.CopyAccessories(source, destination, slots.ToList());
             if (!loadedObjects.ContainsKey(source))
             {
                 if (!loadedObjects.ContainsKey(destination)) return;
@@ -154,51 +204,35 @@ namespace AssetImport
             }
         }
 
+        // clothing events (hooked through MaterialEditor, see Hooks)
+
+        internal void ClothingCopiedEvent(int source, int destination, List<int> kinds)
+        {
+            MeshSwaps.CopyClothing(source, destination, kinds);
+        }
+
+        internal void ClothingChangedEvent(int kind)
+        {
+            MeshSwaps.RemoveClothing(ChaControl.fileStatus.coordinateType, kind, MeshSwapRemovalReason.ItemChanged);
+        }
+
         protected override void OnCardBeingSaved(GameMode currentGameMode)
         {
             PluginData data = new PluginData();
 
-            var sourceFiles = new List<AssetFile>();
-            var alreadySavedFiles = new List<string>();
-
-            foreach(int cSet in loadedObjects.Keys)
+            var allAssets = loadedObjects.Values.SelectMany(slots => slots.Values).ToList();
+            foreach (int cSet in loadedObjects.Keys)
             {
-                var assets = new List<Asset>();
-
-                if (!loadedObjects.ContainsKey(cSet)) continue;
-                foreach (Asset asset in loadedObjects[cSet].Keys.Select(slot => loadedObjects[cSet][slot]))
-                {
-                    if (!alreadySavedFiles.Contains(asset.SourceFile))
-                    {
-                        // base file
-                        AssetFile sFile = new AssetFile();
-                        if (sFile.AutoFill(asset.SourceFile))
-                        {
-                            alreadySavedFiles.Add(asset.SourceFile);
-                            sourceFiles.Add(sFile);
-                        }
-                        List<string> additionalFiles = RamCacheUtility.GetFileAdditionalFileHashes(asset.SourceFile);
-
-                        // additonal files (for .gltf)
-                        if (!additionalFiles.IsNullOrEmpty())
-                        {
-                            additionalFiles.ForEach(file =>
-                            {
-                                AssetFile sFile2 = new AssetFile();
-                                if (!sFile2.AutoFill(file)) return;
-                                alreadySavedFiles.Add(file);
-                                sourceFiles.Add(sFile2);
-                            });
-                        }
-                    }
-                    assets.Add(asset);
-                }
-
-                data.data.Add($"Assets{cSet}", MessagePackSerializer.Serialize(assets));
+                data.data.Add($"Assets{cSet}", MessagePackSerializer.Serialize(loadedObjects[cSet].Values.ToList()));
             }
 
-            data.data.Add($"Files", MessagePackSerializer.Serialize(sourceFiles));
-            data.data.Add("Version", (byte)3);
+            if (MeshSwaps.Count > 0)
+                data.data.Add("MeshSwaps", MessagePackSerializer.Serialize(MeshSwaps.Records.ToList()));
+
+            IEnumerable<string> fileHashes = allAssets.Select(asset => asset.SourceFile)
+                .Concat(MeshSwaps.Records.Select(swap => swap.MeshHash));
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(fileHashes)));
+            data.data.Add("Version", AssetDataSerializer.CurrentVersion);
 
             SetExtendedData(data);
             Logger.LogDebug("Set Extended data");
@@ -208,6 +242,8 @@ namespace AssetImport
         {
             Logger.LogDebug($"Character Load Started {ChaControl.fileParam.fullname}");
             loadedObjects.Clear();
+            Swapper.RestoreAll();
+            MeshSwaps.Clear();
             if (currentGameMode == GameMode.Maker)
             {
                 RamCacheUtility.ClearCache();
@@ -219,168 +255,49 @@ namespace AssetImport
             }
             PluginData data = GetExtendedData();
             if (data == null) return;
-            byte version = 0;
-            if (data.data.TryGetValue("Version", out var versionS) && versionS != null)
-            {
-                version = (byte)versionS;
-            }
+            byte version = AssetDataSerializer.GetVersion(data);
+            if (!AssetDataSerializer.IsSupportedVersion(version)) return;
 
-            if (version == 2 || version == 3)
+            // v3 stores all files once for the whole card
+            if (version == 3 && !AssetDataSerializer.LoadFilesToCache(data, "Files", version, null)) return;
+
+            foreach (MeshSwapRecord swap in AssetDataSerializer.ReadMeshSwaps(data))
+                MeshSwaps.AddIfAbsent(swap);
+
+            for (int cSet = 0; cSet < ChaControl.chaFile.coordinate.Length; cSet++)
             {
-                for(int cSet = 0; cSet < ChaControl.chaFile.coordinate.Length; cSet++)
+                // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
+                var filenameToHash = new Dictionary<string, string>();
+
+                // v2 stores files per outfit slot
+                if (version == 2 && !AssetDataSerializer.LoadFilesToCache(data, $"Files{cSet}", version, filenameToHash)) continue;
+
+                List<Asset> assets = AssetDataSerializer.ReadAssets(data, $"Assets{cSet}", version, filenameToHash);
+                if (assets == null) continue;
+
+                foreach (Asset asset in assets)
                 {
-                    // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
-                    var filenameToHash = new Dictionary<string, string>();
-                    
-                    switch (version)
-                    {
-                        case 2:
-                        {
-                            List<AssetSource> sourceFiles;
-                            if (data.data.TryGetValue($"Files{cSet}", out var filesSerialized) && filesSerialized != null)
-                            {
-                                sourceFiles = MessagePackSerializer.Deserialize<List<AssetSource>>((byte[])filesSerialized);
-                            }
-                            else
-                            {
-                                Logger.LogDebug($"No sourceFiles found in extended data for clothing slot {cSet}");
-                                continue;
-                            }
-                            Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                            foreach (AssetSource sourceFile in sourceFiles)
-                            {
-                                try
-                                {
-                                    List<string> extraFileHashes = new List<string>();
-                                    // the order is important here! First load all extra files to cache then the main file
-                                    for (int i = 0; i < sourceFile.ExtraFiles.Count; i++)
-                                    {
-                                        byte[] extraFileData = sourceFile.ExtraFiles[i];
-                                        string extraFileName = sourceFile.ExtraFileNames[i];
-                                        string extraHash = RamCacheUtility.ToCache(extraFileData, extraFileName, null); // extra files do not have extra files themself
-                                        extraFileHashes.Add(extraHash);
-                                        filenameToHash.Add(extraFileName, extraHash);
-                                    }
-                                    // add to cache with reference to the extra files if there are any.
-                                    string hash = RamCacheUtility.ToCache(sourceFile.File, sourceFile.FileName, extraFileHashes.IsNullOrEmpty() ? null : extraFileHashes);
-                                    filenameToHash.Add(sourceFile.FileName, hash);
-
-                                }
-                                catch (Exception ex)
-                                {
-                                    Logger.LogError("Error extracting file from scene: " + ex.Message);
-                                }
-                            }
-                            sourceFiles.Clear(); // force garbage colleciton
-                            break;
-                        }
-                        case 3:
-                        {
-                            List<AssetFile> sourceFiles;
-                            if (data.data.TryGetValue("Files", out var filesSerialized) && filesSerialized != null)
-                            {
-                                sourceFiles = MessagePackSerializer.Deserialize<List<AssetFile>>((byte[])filesSerialized);
-                            }
-                            else
-                            {
-                                Logger.LogDebug("No sourceFiles found in extended data.");
-                                return;
-                            }
-                            Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                            foreach (AssetFile sourceFile in sourceFiles)
-                            {
-                                try
-                                {
-                                    RamCacheUtility.ToCache(sourceFile);
-                                }
-                                catch (Exception ex)
-                                {
-                                    Logger.LogError("Error extracting file from scene: " + ex.Message);
-                                }
-                            }
-                            sourceFiles.Clear(); // force garbage collection
-                            break;
-                        }
-                    }
-
-                    List<Asset> assets;
-                    if (data.data.TryGetValue($"Assets{cSet}", out object assetsSerialized) && assetsSerialized != null)
-                    {
-                        assets = MessagePackSerializer.Deserialize<List<Asset>>((byte[])assetsSerialized);
-                        if (version == 2) // replace asset.sourceFile with a Hash from the cache
-                        {
-                            var brokenAssets = new List<Asset>();
-                            assets.ForEach(asset =>
-                            {
-
-                                if (filenameToHash.TryGetValue(asset.SourceFile, out string hash))
-                                {
-                                    asset.SourceFile = hash;
-                                }
-                                else
-                                {
-                                    // should never happen since the file should have been in the loaded file
-                                    Logger.LogError($"Asset with filename {asset.SourceFile} could not be updated to version 3 because there was no File with the name found in the cache! This asset will not be loaded!");
-                                    brokenAssets.Add(asset);
-                                }
-                            });
-                            brokenAssets.ForEach(asset => assets.Remove(asset));
-                        }
-                    }
-                    else
-                    {
-                        Logger.LogDebug($"No assets found in extended data for clothing slot {cSet}");
-                        continue;
-                    }
-                    foreach (Asset asset in assets)
-                    {
-                        if (!loadedObjects.ContainsKey(cSet)) loadedObjects[cSet] = new Dictionary<int, Asset>();
-                        loadedObjects[cSet][asset.Identifier] = asset;
-                    }
+                    if (!loadedObjects.ContainsKey(cSet)) loadedObjects[cSet] = new Dictionary<int, Asset>();
+                    loadedObjects[cSet][asset.Identifier] = asset;
                 }
             }
-
         }
 
         protected override void OnCoordinateBeingSaved(ChaFileCoordinate coordinate)
         {
+            int cSet = ChaControl.fileStatus.coordinateType;
+            var assets = loadedObjects.TryGetValue(cSet, out Dictionary<int, Asset> slots) ? slots.Values.ToList() : new List<Asset>();
+            List<MeshSwapRecord> swaps = MeshSwaps.ForOutfit(cSet);
+            if (assets.Count == 0 && swaps.Count == 0) return;
+
+            IEnumerable<string> fileHashes = assets.Select(asset => asset.SourceFile).Concat(swaps.Select(swap => swap.MeshHash));
+
             PluginData data = new PluginData();
-
-            var assets = new List<Asset>();
-            var sourceFiles = new List<AssetFile>();
-            var alreadySavedFiles = new List<string>();
-
-            if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) return;
-            foreach (Asset asset in loadedObjects[ChaControl.fileStatus.coordinateType].Keys.Select(slot => loadedObjects[ChaControl.fileStatus.coordinateType][slot]))
-            {
-                if (!alreadySavedFiles.Contains(asset.SourceFile))
-                {
-                    AssetFile sFile = new AssetFile();
-                    if (sFile.AutoFill(asset.SourceFile))
-                    {
-                        alreadySavedFiles.Add(asset.SourceFile);
-                        sourceFiles.Add(sFile);
-                    }
-                    List<string> additionalFiles = RamCacheUtility.GetFileAdditionalFileHashes(asset.SourceFile);
-                    if (!additionalFiles.IsNullOrEmpty())
-                    {
-                        additionalFiles.ForEach(file =>
-                        {
-                            AssetFile sFile2 = new AssetFile();
-                            if (sFile2.AutoFill(file))
-                            {
-                                alreadySavedFiles.Add(file);
-                                sourceFiles.Add(sFile2);
-                            }
-                        });
-                    }
-                }
-                assets.Add(asset);
-            }
-
-            data.data.Add("Version", (byte)3);
-            data.data.Add("Files", MessagePackSerializer.Serialize(sourceFiles));
+            data.data.Add("Version", AssetDataSerializer.CurrentVersion);
+            data.data.Add("Files", MessagePackSerializer.Serialize(AssetDataSerializer.CollectFiles(fileHashes)));
             data.data.Add("Assets", MessagePackSerializer.Serialize(assets));
+            if (swaps.Count > 0)
+                data.data.Add("MeshSwaps", MessagePackSerializer.Serialize(swaps));
 
             SetCoordinateExtendedData(coordinate, data);
             Logger.LogDebug("Set Coordinate Extended data");
@@ -454,30 +371,43 @@ namespace AssetImport
                 }
             }
 
-            // Maker partial coordinate load fix
+            // Maker partial coordinate load: only replace what is actually being loaded
+            bool loadAccessories = true;
+            bool loadClothes = !cMode; // Coordinate Load Option: clothing mesh swaps are left untouched
             if (KKAPI.Maker.MakerAPI.InsideAndLoaded)
             {
-                // return if no new accessories are being loaded
-                if (GameObject.Find("cosFileControl")?.GetComponentInChildren<ChaCustom.CustomFileWindow>()?.tglCoordeLoadAcs.isOn == false) return;
+                ChaCustom.CustomFileWindow fileWindow = GameObject.Find("cosFileControl")?.GetComponentInChildren<ChaCustom.CustomFileWindow>();
+                if (fileWindow?.tglCoordeLoadAcs.isOn == false) loadAccessories = false;
+                if (fileWindow?.tglCoordeLoadClothes.isOn == false) loadClothes = false;
             }
+            if (!loadAccessories && !loadClothes) return;
 
             CoordinateCardNames[cSet] = coordinate.coordinateFileName.Replace(".png", "");
 
             Logger.LogDebug($"Coordinate Load Started {cSet} on {ChaControl.fileParam.fullname}");
-            if (loadedObjects.ContainsKey(cSet) && !cMode)
+
+            // the parts being loaded are overwritten, drop what was on them before
+            if (loadClothes)
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Clothing c && c.OutfitSlot == cSet, MeshSwapRemovalReason.Overwritten);
+            if (loadAccessories)
             {
-                loadedObjects.Remove(cSet);
-            }
-            // free slots for loaded accessories while keeping those that should persist
-            else if (loadedObjects.ContainsKey(cSet))
-            {
-                foreach (int slot in cloImportAccessories.Where(slot => loadedObjects[cSet].ContainsKey(slot)))
+                MeshSwaps.Remove(swap => swap.Owner is Owner.Accessory a && a.OutfitSlot == cSet && (!cMode || cloImportAccessories.Contains(a.AccessorySlot)),
+                    MeshSwapRemovalReason.Overwritten);
+
+                if (loadedObjects.ContainsKey(cSet) && !cMode)
                 {
-                    loadedObjects[cSet].Remove(slot);
+                    loadedObjects.Remove(cSet);
+                }
+                // free slots for loaded accessories while keeping those that should persist
+                else if (loadedObjects.ContainsKey(cSet))
+                {
+                    foreach (int slot in cloImportAccessories.Where(slot => loadedObjects[cSet].ContainsKey(slot)))
+                    {
+                        loadedObjects[cSet].Remove(slot);
+                    }
                 }
             }
 
-            
             PluginData data = null;
             if (cMode) // grab transfer plugindata if exists
             {
@@ -495,119 +425,22 @@ namespace AssetImport
             else data = GetCoordinateExtendedData(coordinate);
 
             if (data == null) return;
-            byte version = 0;
-            if (data.data.TryGetValue("Version", out var versionS) && versionS != null)
+            byte version = AssetDataSerializer.GetVersion(data);
+
+            if (AssetDataSerializer.IsSupportedVersion(version))
             {
-                version = (byte)versionS;
-            }
+                // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
+                var filenameToHash = new Dictionary<string, string>();
 
-            // keeps track of the hashes for files from this load; only used for v2 -> v3 conversion
-            var filenameToHash = new Dictionary<string, string>();
+                if (!AssetDataSerializer.LoadFilesToCache(data, "Files", version, filenameToHash)) return;
 
-            if (version == 2 || version == 3)
-            {
-                switch (version)
-                {
-                    // old AssetSource format
-                    case 2:
-                    {
-                        List<AssetSource> sourceFiles;
-                        if (data.data.TryGetValue("Files", out var filesSerialized) && filesSerialized != null)
-                        {
-                            sourceFiles = MessagePackSerializer.Deserialize<List<AssetSource>>((byte[])filesSerialized);
-                        }
-                        else
-                        {
-                            AssetImport.Logger.LogDebug("No sourceFiles found in extended data.");
-                            return;
-                        }
-                        Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                        foreach (AssetSource sourceFile in sourceFiles)
-                        {
-                            try
-                            {
-                                List<string> extraFileHashes = new List<string>();
-                                // the order is important here! First load all extra files to cache then the main file
-                                for (int i = 0; i < sourceFile.ExtraFiles.Count; i++)
-                                {
-                                    byte[] extraFileData = sourceFile.ExtraFiles[i];
-                                    string extraFileName = sourceFile.ExtraFileNames[i];
-                                    string extraHash = RamCacheUtility.ToCache(extraFileData, extraFileName, null); // extra files do not have extra files themself
-                                    extraFileHashes.Add(extraHash);
-                                    filenameToHash.Add(extraFileName, extraHash);
-                                }
-                                // add to cache with reference to the extra files if there are any.
-                                string hash = RamCacheUtility.ToCache(sourceFile.File, sourceFile.FileName, extraFileHashes.IsNullOrEmpty() ? null : extraFileHashes);
-                                filenameToHash.Add(sourceFile.FileName, hash);
+                // mesh swaps; they may have been saved from a different outfit slot
+                MeshSwaps.AddToOutfit(AssetDataSerializer.ReadMeshSwaps(data).Where(swap =>
+                    swap.Owner is Owner.Clothing && loadClothes
+                    || swap.Owner is Owner.Accessory a && loadAccessories && (!cMode || cloImportAccessories.Contains(a.AccessorySlot))), cSet);
 
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.LogError("Error extracting file from scene: " + ex.Message);
-                            }
-                        }
-                        sourceFiles.Clear(); // force garbage colleciton
-                        break;
-                    }
-                    // new AssetFile format
-                    case 3:
-                    {
-                        List<AssetFile> sourceFiles;
-                        if (data.data.TryGetValue("Files", out var filesSerialized) && filesSerialized != null)
-                        {
-                            sourceFiles = MessagePackSerializer.Deserialize<List<AssetFile>>((byte[])filesSerialized);
-                        }
-                        else
-                        {
-                            Logger.LogDebug("No sourceFiles found in extended data.");
-                            return;
-                        }
-                        Logger.LogDebug($"{sourceFiles.Count} sourceFiles found, extracting to cache...");
-                        foreach (AssetFile sourceFile in sourceFiles)
-                        {
-                            try
-                            {
-                                RamCacheUtility.ToCache(sourceFile);
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.LogError("Error extracting file from scene: " + ex.Message);
-                            }
-                        }
-                        sourceFiles.Clear(); // force garbage collection
-                        break;
-                    }
-                }
-
-                // hasnt changed in verion 3
-                List<Asset> assets;
-                if (data.data.TryGetValue("Assets", out var assetsSerialized) && assetsSerialized != null)
-                {
-                    assets = MessagePackSerializer.Deserialize<List<Asset>>((byte[])assetsSerialized);
-                    if (version == 2) // replace asset.sourceFile with a Hash from the cache
-                    {
-                        List<Asset> brokenAssets = new List<Asset>();
-                        assets.ForEach(asset =>
-                        {
-                            if (filenameToHash.TryGetValue(asset.SourceFile, out string hash))
-                            {
-                                asset.SourceFile = hash;
-                            }
-                            else
-                            {
-                                // should never happen since the file should have been in the loaded file
-                                Logger.LogError($"Asset with filename {asset.SourceFile} could not be updated to version 3 because there was no File with the name found in the cache! This asset will not be loaded!");
-                                brokenAssets.Add(asset);
-                            }
-                        });
-                        brokenAssets.ForEach(asset => assets.Remove(asset));
-                    }
-                }
-                else
-                {
-                    Logger.LogDebug("No assets found in extended data, aborting load...");
-                    return;
-                }
+                List<Asset> assets = loadAccessories ? AssetDataSerializer.ReadAssets(data, "Assets", version, filenameToHash) : null;
+                if (assets == null) return;
 
                 foreach (Asset asset in assets)
                 {
@@ -646,6 +479,128 @@ namespace AssetImport
 
         private object _dBoneBackup;
 
+        /// <summary>
+        /// Applies the mesh swaps of the parts that were (re)built. Swaps of outfits not currently worn are skipped.
+        /// </summary>
+        internal void ApplyMeshSwaps(bool clothes, bool accessories, bool bodyAndHair)
+        {
+            if (MeshSwaps.Count == 0) return;
+            foreach (MeshSwapRecord swap in MeshSwaps.Records)
+            {
+                bool relevant = swap.Owner is Owner.Clothing ? clothes
+                    : swap.Owner is Owner.Accessory ? accessories
+                    : bodyAndHair || swap.Owner is Owner.Unknown;
+                if (!relevant || !Swapper.IsActive(swap)) continue;
+
+                MeshSwapper.ApplyResult result = Swapper.Apply(swap);
+                switch (result)
+                {
+                    case MeshSwapper.ApplyResult.Applied:
+                        Logger.LogDebug($"Mesh swap applied: {swap}");
+                        break;
+                    case MeshSwapper.ApplyResult.AlreadyApplied:
+                    case MeshSwapper.ApplyResult.InactiveOwner:
+                    case MeshSwapper.ApplyResult.RendererNotFound: // that part isn't there (yet)
+                        break;
+                    default:
+                        Logger.LogWarning($"Mesh swap {swap} not applied: {result}");
+                        break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Swaps the mesh of one renderer on this character and stores the swap.
+        /// Replaces an earlier swap on the same renderer. If applying fails, nothing is stored and the earlier swap stays.
+        /// </summary>
+        internal MeshSwapper.ApplyResult SetMeshSwap(Renderer renderer, SerializedMesh mesh, BlendShapeMode blendShapeMode, string ownerGuid, byte[] extraData,
+            out MeshSwapRecord record, out string error)
+        {
+            record = null;
+            error = null;
+            string path = renderer ? renderer.transform.GetPathFrom(ChaControl.transform) : null;
+            if (path == null)
+            {
+                error = "the renderer is not part of this character";
+                return MeshSwapper.ApplyResult.RendererNotFound;
+            }
+
+            if (!MeshSwapper.ValidateBlendShapes(renderer, mesh, blendShapeMode, out error))
+            {
+                Logger.LogWarning($"Mesh swap on {path} rejected: {error}");
+                return MeshSwapper.ApplyResult.BlendShapesMismatch;
+            }
+
+            Mesh original = Swapper.GetOriginalMesh(renderer);
+
+            if (original && original.vertexCount == mesh.VertexCount)
+            {
+                error = "the new mesh has the same vertex count as the original; changes that keep the vertex count belong in a blendshape (BlendshapeCreator), not a mesh swap";
+                Logger.LogWarning($"Mesh swap on {path} rejected: {error}");
+                return MeshSwapper.ApplyResult.VertexCountUnchanged;
+            }
+
+            IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
+
+            record = new MeshSwapRecord
+            {
+                Owner = owner,
+                RendererPath = path,
+                MeshHash = mesh.ToCache(),
+                Original = original ? MeshFingerprint.Of(original) : null,
+                OwnerGuid = ownerGuid,
+                ExtraData = extraData
+            };
+
+            MeshSwapRecord previous = MeshSwaps.Find(path, owner);
+            MeshSwapper.ApplyResult result = Swapper.Apply(record, notify: false);
+            if (result != MeshSwapper.ApplyResult.Applied && result != MeshSwapper.ApplyResult.AlreadyApplied)
+            {
+                error = $"the swap could not be applied: {result}";
+                record = null;
+                // applying may have taken the earlier swap off the renderer before failing
+                if (previous != null)
+                {
+                    MeshSwapper.ApplyResult restored = Swapper.Apply(previous, notify: false);
+                    if (restored != MeshSwapper.ApplyResult.Applied && restored != MeshSwapper.ApplyResult.AlreadyApplied)
+                        Logger.LogWarning($"Mesh swap {previous} could not be put back after a failed replacement: {restored}");
+                }
+                return result;
+            }
+
+            MeshSwaps.Set(record);
+            MeshSwapApi.RaiseApplied(ChaControl, renderer, record, result);
+            return result;
+        }
+
+        /// <summary>
+        /// Removes the swap on a renderer and restores its original mesh.
+        /// </summary>
+        internal bool RemoveMeshSwap(Renderer renderer)
+        {
+            if (!renderer) return false;
+            string path = renderer.transform.GetPathFrom(ChaControl.transform);
+            IOwner owner = OwnerUtils.ResolveOwner(ChaControl.transform, renderer.transform);
+            return MeshSwaps.Remove(r => r.RendererPath == path && OwnerUtils.SameOwner(r.Owner, owner), MeshSwapRemovalReason.Removed) > 0;
+        }
+
+        /// <summary>
+        /// Reapplies the swaps below a part of the character that was just rebuilt or had its mesh replaced
+        /// (body after the game or UncensorSelector, head after a head change, top/bra after BustNormal setup).
+        /// </summary>
+        internal void ApplyMeshSwapsBelow(Transform parent, int delayFrames = 0)
+        {
+            if (MeshSwaps.Count == 0 || !parent) return;
+            if (delayFrames <= 0) Swapper.ApplyBelow(MeshSwaps.Records, parent);
+            else StartCoroutine(ApplyMeshSwapsBelowDelayed(parent, delayFrames));
+        }
+
+        private IEnumerator ApplyMeshSwapsBelowDelayed(Transform parent, int delayFrames)
+        {
+            for (int i = 0; i < delayFrames; i++) yield return null;
+            if (parent) Swapper.ApplyBelow(MeshSwaps.Records, parent);
+        }
+
         internal void LoadData()
         {
             if (_hasBeenLoadedAlready) return;
@@ -668,26 +623,13 @@ namespace AssetImport
                     File.WriteAllBytes(Path.Combine(GetDumpPath(cSet), RamCacheUtility.GetFileName(asset.SourceFile)), RamCacheUtility.GetFileBlob(asset.SourceFile));
                 }
 
-                Import import = new Import(
-                    asset.SourceFile,
-                    asset.HasBones,
-                    Instantiate(accessory.Accessory.gameObject.GetComponentInChildren<Renderer>().material),
-                    asset.PerRendererMaterials);
-                import.Load();
-                if (!import.IsLoaded)
-                {
-                    Logger.LogError($"Loading {asset.SourceFile} from cache failed");
-                    continue;
-                }
-                foreach (int idx in asset.DynamicBoneIndices)
-                {
-                    import.BoneNodes[idx].SetDynamic(true);
-                }
+                Import import = global::AssetImport.Import.FromAsset(asset, Instantiate(accessory.Accessory.gameObject.GetComponentInChildren<Renderer>().material));
+                if (import == null) continue;
                 LoadProcess loadProcess = new LoadProcess(
                     accessory.Accessory.gameObject,
                     accessory,
                     import,
-                    new Vector3(asset.Scale[0], asset.Scale[1], asset.Scale[2]),
+                    asset.ScaleVector,
                     LoadProcess.LoadProcessKind.Load);
 
                 FinishLoadProcess(loadProcess);
@@ -804,14 +746,9 @@ namespace AssetImport
             if (KKAPI.Maker.MakerAPI.InsideMaker && KKAPI.Maker.AccessoriesApi.SelectedMakerAccSlot >= 0) 
                 Singleton<ChaCustom.CustomAcsChangeSlot>.Instance?.cvsAccessory[KKAPI.Maker.AccessoriesApi.SelectedMakerAccSlot]?.UpdateCustomUI();
 
-            Vector3 scale = accessory.AddMove[0, 2];
-
             // set imported gameObject as child of base
             GameObject importObject = import.GameObject;
-            importObject.transform.parent = n_move.transform;
-            importObject.transform.localPosition = Vector3.zero;
-            importObject.transform.localRotation = Quaternion.identity;
-            importObject.transform.localScale = Vector3.one;
+            import.AttachTo(n_move.transform, loadProcess.Scale);
 
             // renderers
             accessory.RendNormal = import.Renderers.ToArray();
@@ -850,59 +787,19 @@ namespace AssetImport
 
             if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal)
             {
-                foreach (Material mat in import.MaterialTextures.Keys)
-                {
-                    foreach (TexturePath p in import.MaterialTextures[mat])
-                    {
-                        if (!p.Use || !p.PathOkay()) continue;
-                        byte[] data = File.ReadAllBytes(p.Path);
-                        var prop = "";
-                        switch (p.Type)
-                        {
-                            case Assimp.TextureType.Diffuse:
-                                prop = "MainTex";
-                                break;
-                            case Assimp.TextureType.Normals:
-                                prop = "NormalMap";
-                                break;
-                            default:
-                                break;
-                        }
-                        Singleton<KK_Plugins.MaterialEditor.MaterialEditorCharaController>.Instance?.SetMaterialTexture(
-                            accessory.Slot,
-                            KK_Plugins.MaterialEditor.MaterialEditorCharaController.ObjectType.Accessory,
-                            p.Material,
-                            prop,
-                            data,
-                            importObject);
-                        Logger.LogDebug($"Set Texture on {p.Material.name} - {prop}");
-                    }
-                }
-            }
+                import.ForEachSelectedTexture((material, prop, data) =>
+                    Singleton<KK_Plugins.MaterialEditor.MaterialEditorCharaController>.Instance?.SetMaterialTexture(
+                        accessory.Slot,
+                        KK_Plugins.MaterialEditor.MaterialEditorCharaController.ObjectType.Accessory,
+                        material,
+                        prop,
+                        data,
+                        importObject));
 
-            Vector3 s = importObject.transform.localScale;
-            importObject.transform.localScale = new Vector3(s.x * loadProcess.Scale.x, s.y * loadProcess.Scale.y, s.z * loadProcess.Scale.z);
-            importObject.transform.localRotation *= Quaternion.Euler(new Vector3(0, 180, 0));
-
-            if (loadProcess.Kind == LoadProcess.LoadProcessKind.Normal)
-            {
-                Asset asset = new Asset
-                {
-                    SourceFile = loadProcess.Import.SourceIdentifier,
-                    DynamicBoneIndices = new List<int>()
-                };
-                for (int i = 0; i < import.BoneNodes.Count; i++)
-                {
-                    BoneNode node = import.BoneNodes[i];
-                    if (node.IsDynamicRoot) asset.DynamicBoneIndices.Add(i);
-                }
-                asset.Identifier = accessory.Slot;
-                asset.Scale = new float[] { loadProcess.Scale.x, loadProcess.Scale.y, loadProcess.Scale.z };
-                asset.HasBones = loadProcess.Import.HasBones;
-                asset.PerRendererMaterials = loadProcess.Import.PerRendererMaterials;
-
-                if (!loadedObjects.ContainsKey(ChaControl.fileStatus.coordinateType)) loadedObjects[ChaControl.fileStatus.coordinateType] = new Dictionary<int, Asset>();
-                loadedObjects[ChaControl.fileStatus.coordinateType][asset.Identifier] = asset;
+                Asset asset = Asset.FromLoadProcess(loadProcess, accessory.Slot);
+                int cSet = ChaControl.fileStatus.coordinateType;
+                if (!loadedObjects.ContainsKey(cSet)) loadedObjects[cSet] = new Dictionary<int, Asset>();
+                loadedObjects[cSet][asset.Identifier] = asset;
             }
 
             ChaControl.ChangeAccessoryColor(accessory.Slot);
